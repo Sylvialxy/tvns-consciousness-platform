@@ -1,0 +1,40 @@
+# Gradle
+.gradle/
+build/
+*.gradle.lock
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.swp
+*.swo
+
+# Build outputs
+/build
+/dist
+out/
+target/
+
+# Local environment
+local.properties
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+*.class
+
+# Python (if any)
+*.pyc
+__pycache__/
+
+# Android
+*.apk
+*.ap_
+*.dex
+*.class
+bin/
+gen/

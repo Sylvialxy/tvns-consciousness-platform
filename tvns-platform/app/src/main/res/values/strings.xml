@@ -1,0 +1,68 @@
+<resources>
+    <string name="app_name">tVNS-Platform!</string>
+
+    <string name="navigation_drawer_open">Open navigation drawer</string>
+    <string name="navigation_drawer_close">Close navigation drawer</string>
+
+    <!-- Setting dialog -->
+    <string name="settings_title">设置</string>
+    <string name="settings_text_inhale">吸气时长</string>
+    <string name="settings_text_exhale">呼气时长</string>
+    <string name="settings_text_hold">屏气时长</string>
+    <string name="settings_text_close">关闭</string>
+    <!-- TODO: Remove or change this placeholder text -->
+    <string name="hello_blank_fragment">Hello blank fragment</string>
+    <string name="unknown_device">unknown_device</string>
+    <string name="permission_hint">此应用需要部分授权</string>
+    <string name="allow">同意</string>
+    <string name="deny">拒绝</string>
+    <string name="close">关闭</string>
+    <string name="Coherence">Coherence</string>
+    <string name="Achievement">Achievement</string>
+    <string name="Time">Length</string>
+
+    <string name="connect_not">未连接</string>
+    <string name="connect_ed">连接成功</string>
+    <string name="equipmentOFF">开始上传</string>
+    <string name="equipmentON">停止上传</string>
+
+    <string name="not_support">不支持蓝牙</string>
+    <string name="open_fail">打开蓝牙失败</string>
+    <string name="open_success">打开蓝牙成功</string>
+    <string name="search_device">搜索设备</string>
+    <string name="delete">删除</string>
+    <string name="inhale">吸气</string>
+    <string name="hold">屏气</string>
+    <string name="exhale">呼气</string>
+    <string name="add_note">Add Note</string>
+    <string name="date">日期</string>
+    <string name="length">时长</string>
+    <string name="coherence">一致性</string>
+    <string name="achievement">成就</string>
+    <string name="version">版本</string>
+    <string name="feedback">留言</string>
+    <string name="temp">\"\"</string>
+    <string name="input_hint">这里输入内容</string>
+    <string name="test_date">2023-9-11</string>
+    <string name="submit">提交</string>
+    <string name="relax">relax</string>
+    <string name="hello">你好</string>
+    <string name="empty"> haha </string>
+    <string name="datetime">2023/12/11</string>
+    <string name="user_guide">指南</string>
+    <string name="product_about">介绍</string>
+    <string name="start_training">开始训练</string>
+    <string name="save_load_file">存储数据</string>
+    <string name="stop_training">结束训练</string>
+    <string name="device1_name">ECG3</string>
+    <string name="device2_name">tVNS</string>
+
+    <!-- res/values/strings.xml -->
+    <string name="lf_hf_explanation">
+LF/HF 常用于评估自主神经系统的平衡状态:\n
+•比值较低(&lt;1):副交感主导, 身心放松\n
+•比值适中(1~2):神经平衡良好\n
+•比值较高(&gt;2):交感活跃, 可能处于紧张状态
+</string>
+
+</resources>

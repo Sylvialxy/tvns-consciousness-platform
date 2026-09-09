@@ -1,0 +1,412 @@
+package com.example.platform.ecg
+
+import android.util.Log
+import com.example.platform.bluetooth.ByteUtil
+import com.example.platform.logic.AppMode
+import com.example.platform.logic.strategy.InterventionStrategy
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.util.ArrayDeque
+
+
+class EcgDataRepository private constructor() {
+    companion object {
+        val instance by lazy { EcgDataRepository() }
+        private const val TAG = "EcgDataRepository"
+        private const val VOLTAGE_SCALE = 6727.4
+        private const val SAMPLE_RATE = 200 // 200Hz
+    }
+
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    // --- 状态控制 ---
+    private var currentMode = AppMode.IDLE
+    private var currentStrategy = InterventionStrategy.NONE
+
+    // 洗脱期控制 (用于预测模式)
+    private var washoutEndTime: Long = 0
+    private val WASHOUT_DURATION_MS = 3 * 60 * 1000L // 3分钟洗脱期
+
+    // 实验模式子阶段控制
+    private var experimentIsBaseline = true // true=基线阶段(2.5min窗口), false=干预阶段(5min窗口)
+
+    // --- 输出流 ---
+    // 实时波形 (始终活跃，除非 IDLE)
+    private val _waveformFlow = MutableSharedFlow<DoubleArray>(replay = 0)
+    val waveformFlow = _waveformFlow.asSharedFlow()
+
+    // 指标流 (根据模式输出)
+    private val _metricsFlow = MutableStateFlow(EcgMetricsState())
+    val metricsFlow = _metricsFlow.asStateFlow()
+
+    // --- 数据缓存 ---
+    // 原始数据循环队列，最大存储 5分钟 + 冗余
+    private val MAX_BUFFER_SIZE = 200 * 60 * 5 + 2000
+    private val rawDataBuffer = ArrayDeque<Int>(MAX_BUFFER_SIZE)
+
+    // 基线模式专用缓存 (用于存储整个基线期的 RMSSD 序列或其他特征)
+    private val baselineRmssdList = ArrayList<Double>()
+
+    // 计数器
+    private var processCounter = 0
+    private val CALC_INTERVAL = 200 // 1秒计算一次
+
+    private var hrvbIntervalCounter = 0
+
+    // 实验模式 UI 更新计数器 (每30秒更新一次UI显示)
+    private var experimentUiUpdateCounter = 0
+    private val EXPERIMENT_UI_UPDATE_INTERVAL = 30 // 30秒
+
+    // 实验模式心率计数器 (每3秒计算一次)
+    private var experimentHrCounter = 0
+    private val HR_CALC_INTERVAL = 3 // 3秒
+
+    /**
+     * 切换模式
+     */
+    fun switchMode(mode: AppMode, strategy: InterventionStrategy = InterventionStrategy.NONE) {
+        synchronized(this) {
+            this.currentMode = mode
+            this.currentStrategy = strategy
+
+            // 模式切换时清理部分状态
+            if (mode == AppMode.BASE) {
+                baselineRmssdList.clear()
+            }
+            if (mode == AppMode.IDLE) {
+                clearData()
+            }
+            // 重置 HRVB 计数器
+            if (mode == AppMode.HRVB) hrvbIntervalCounter = 0
+            // 重置实验模式 UI 更新计数器
+            if (mode == AppMode.EXPERIMENT) experimentUiUpdateCounter = 0
+
+            Log.i(TAG, "模式切换: $mode, 策略: $strategy")
+        }
+    }
+
+    /**
+     * 通知参数已发生改变 (用于触发洗脱期)
+     * 在 PREDICTION 模式下调用
+     */
+    fun notifyParamChanged() {
+        if (currentStrategy == InterventionStrategy.PREDICTION) {
+            washoutEndTime = System.currentTimeMillis() + WASHOUT_DURATION_MS
+            Log.i(TAG, "参数改变，进入洗脱期，持续 3分钟")
+        }
+    }
+
+    /**
+     * 切换实验模式子阶段
+     * @param isBaseline true=基线阶段(2.5min窗口RMSSD), false=干预阶段(5min窗口RMSSD)
+     */
+    fun switchExperimentPhase(isBaseline: Boolean) {
+        experimentIsBaseline = isBaseline
+        Log.i(TAG, "实验模式子阶段切换: ${if (isBaseline) "基线(2.5min窗口)" else "干预(5min窗口)"}")
+    }
+
+    /**
+     * 结束基线采集并获取结果
+     */
+    fun finishBaselineAndGetResult(): Double {
+        if (baselineRmssdList.isEmpty()) return 0.0
+        val avgRmssd = baselineRmssdList.average()
+        Log.i(TAG, "基线采集结束，平均 RMSSD: $avgRmssd")
+        switchMode(AppMode.IDLE)
+        return avgRmssd
+    }
+
+    // --- 数据入口 ---
+
+    fun onRawBytesReceived(bytes: ByteArray) {
+        // IDLE 模式下完全不处理，节省资源
+        if (currentMode == AppMode.IDLE) return
+        Log.i(TAG, "ECGRepo, onRawBytesReceived: ")
+
+        scope.launch {
+            val ecgDataList = try {
+                ByteUtil.parseEcgDataPacket(bytes)
+            } catch (e: Exception) {
+                return@launch
+            }
+            if (ecgDataList.isEmpty()) return@launch
+
+            val rawValues = ecgDataList.map { it.ecg1 }
+
+            // 1. 发送波形 (所有非 IDLE 模式都需要)
+            // 【修复】不再每个 batch 单独减均值，batch 级去均值会导致包边界基线跳跃，
+            // 基线漂移由显示端（EcgView）的专用高通滤波器统一处理。
+            val cleanBatch = rawValues.map { it / VOLTAGE_SCALE }.toDoubleArray()
+            _waveformFlow.emit(cleanBatch)
+
+            // 2. 存入缓存
+            synchronized(rawDataBuffer) {
+                rawDataBuffer.addAll(rawValues)
+                while (rawDataBuffer.size > MAX_BUFFER_SIZE) {
+                    rawDataBuffer.removeFirst()
+                }
+            }
+
+            // 3. 触发计算逻辑 (1秒一次)
+            processCounter += rawValues.size
+            if (processCounter >= CALC_INTERVAL) {
+                processCounter = 0
+                dispatchCalculation()
+            }
+        }
+    }
+
+    /**
+     * 分级计算调度中心
+     */
+    private suspend fun dispatchCalculation() {
+        // 获取当前数据的快照（转为 Double）
+        val snapshot: DoubleArray
+        synchronized(rawDataBuffer) {
+            if (rawDataBuffer.isEmpty()) return
+            snapshot = rawDataBuffer.map { it.toDouble() }.toDoubleArray()
+        }
+
+        // 去直流预处理 (全量数据的预处理比较耗时，实际应根据所需窗口截取后再处理)
+        // 这里为了简化逻辑，在具体计算方法里截取
+
+        when (currentMode) {
+            AppMode.BASE -> calculateForBase(snapshot)
+            AppMode.tVNS -> calculateForTvns(snapshot)
+            AppMode.HRVB -> calculateForHrvb(snapshot)
+            AppMode.EXPERIMENT -> calculateForExperiment(snapshot)
+            else -> {} // IDLE 不进这里
+        }
+    }
+
+    // --- 模式具体计算逻辑 ---
+    /**
+     * HRVB 模式专用计算逻辑
+     * 1. 平均心率：1s 计算一次 (使用 30s 滑动窗口)
+     * 2. RMSSD：1s 计算一次 (使用 5min 滑动窗口)
+     * 3. Coherence：2min 数据后，每 5s 计算一次
+     */
+    private suspend fun calculateForHrvb(buffer: DoubleArray) {
+        val winSize30s = 30 * SAMPLE_RATE
+        val winSize5min = 5 * 60 * SAMPLE_RATE
+        val winSize2min = 2 * 60 * SAMPLE_RATE
+
+        // 1. 计算平滑平均心率 (30s 窗口)
+        var smoothHr = 0
+        if (buffer.size >= winSize30s) {
+            val data30s = removeDcAndScale(buffer.takeLast(winSize30s).toDoubleArray())
+            smoothHr = EcgProcessor.calculateHeartRate(data30s)
+        } else if (buffer.size > SAMPLE_RATE * 5) {
+            val tempBuffer = removeDcAndScale(buffer.takeLast(buffer.size).toDoubleArray())
+            smoothHr = EcgProcessor.calculateHeartRate(tempBuffer)
+        }
+
+        // 2. 计算 RMSSD (5min 窗口)
+        var uiRmssd = 0.0
+        if (buffer.size >= winSize5min) {
+            val data5min = removeDcAndScale(buffer.takeLast(winSize5min).toDoubleArray())
+            uiRmssd = EcgProcessor.calculateRMSSD(data5min)
+        }
+
+        // 2. 计算 Coherence (每 5秒 执行一次，且需要 2min 数据)
+        hrvbIntervalCounter++
+
+        // 获取当前状态中的 coherence，默认保持不变
+        var currentCoherence = _metricsFlow.value.coherence
+
+        if (hrvbIntervalCounter >= 5) {
+            hrvbIntervalCounter = 0 // 重置计数器
+
+            if (buffer.size >= winSize2min) {
+                val data2min = removeDcAndScale(buffer.takeLast(winSize2min).toDoubleArray())
+                val newCoherence = EcgProcessor.calculateCoherence(data2min)
+
+                if (!newCoherence.isNaN()) {
+                    currentCoherence = newCoherence
+                    Log.d(TAG, "HRVB Coherence 更新: $currentCoherence")
+                }
+            }
+        }
+
+        // 发送数据
+        _metricsFlow.emit(EcgMetricsState(
+            heartRate = smoothHr.toDouble(),
+            rmssd = uiRmssd,
+            coherence = currentCoherence, // 注意：如果不足 2min，这里发的是 0.0 或上一次的值
+
+            // HRVB 模式下，不需要 strategyFeedbackValue
+            strategyFeedbackValue = 0.0,
+            isValidForFeedback = true
+        ))
+    }
+
+    /**
+     * 基线模式：使用 5min 滑动窗口计算 RMSSD 并存入列表，供最后求平均
+     */
+    private suspend fun calculateForBase(buffer: DoubleArray) {
+        val winSize5min = 5 * 60 * SAMPLE_RATE
+        if (buffer.size < winSize5min) return
+
+        val data5min = buffer.takeLast(winSize5min).toDoubleArray()
+        val processed = removeDcAndScale(data5min)
+        val rmssd = EcgProcessor.calculateRMSSD(processed)
+
+        if (rmssd > 0) {
+            baselineRmssdList.add(rmssd)
+            // 发送给 UI 实时看
+            _metricsFlow.emit(EcgMetricsState(rmssd = rmssd))
+        }
+    }
+
+    /**
+     * 干预模式：所有 RMSSD 统一使用 5min 窗口
+     */
+    private suspend fun calculateForTvns(buffer: DoubleArray) {
+        val winSize30s = 30 * SAMPLE_RATE
+        val winSize5min = 5 * 60 * SAMPLE_RATE
+
+        // 1. 心率 (30s 窗口，快速响应)
+        var hr = 0
+        if (buffer.size >= winSize30s) {
+            val data = removeDcAndScale(buffer.takeLast(winSize30s).toDoubleArray())
+            hr = EcgProcessor.calculateHeartRate(data)
+        }
+
+        // 2. RMSSD (5min 窗口，统一标准)
+        var uiRmssd = 0.0
+        if (buffer.size >= winSize5min) {
+            val data = removeDcAndScale(buffer.takeLast(winSize5min).toDoubleArray())
+            uiRmssd = EcgProcessor.calculateRMSSD(data)
+        }
+
+        // 3. 频域指标 (5min 窗口)
+        var lf = 0.0
+        var hf = 0.0
+        var ratio = 0.0
+        if (buffer.size >= winSize5min) {
+            val data = removeDcAndScale(buffer.takeLast(winSize5min).toDoubleArray())
+            val freqMetrics = EcgProcessor.calculateHrvFrequencyMetrics(data)
+            lf = freqMetrics.lf
+            hf = freqMetrics.hf
+            ratio = freqMetrics.lfHfRatio ?: 0.0
+        }
+
+        // 4. 策略专用计算 (Feedback Value，统一 5min)
+        var feedbackValue = 0.0
+        var isValid = true
+
+        when (currentStrategy) {
+            InterventionStrategy.FIXED, InterventionStrategy.LOOP -> {
+                // 不需要额外计算
+            }
+
+            InterventionStrategy.THRESHOLD -> {
+                feedbackValue = uiRmssd
+            }
+
+            InterventionStrategy.TREND -> {
+                feedbackValue = uiRmssd
+            }
+
+            InterventionStrategy.PREDICTION -> {
+                val isInWashout = System.currentTimeMillis() < washoutEndTime
+                if (isInWashout) {
+                    isValid = false
+                } else {
+                    feedbackValue = uiRmssd
+                }
+            }
+            else -> {}
+        }
+
+        // 发送综合数据包
+        _metricsFlow.emit(EcgMetricsState(
+            heartRate = hr.toDouble(),
+            rmssd = uiRmssd,
+            lf = lf,
+            hf = hf,
+            lfHfRatio = ratio,
+            strategyFeedbackValue = feedbackValue,
+            isValidForFeedback = isValid
+        ))
+    }
+
+    /**
+     * 实验模式：统一使用 5min 滑动窗口计算 RMSSD
+     * UI 显示: 每30s更新一次，值来自5min滑动窗口
+     * 策略反馈: 每1s更新，值来自5min滑动窗口
+     * 心率: 每3s计算一次 (30s滑动窗口 + 中位数平滑)
+     *
+     * 【容错】buffer 不足 5min 但 >= 30s 时，退而使用已有数据计算 RMSSD，
+     * 避免阶段转换后（clearData）前5分钟完全无 RMSSD 输出。
+     */
+    private suspend fun calculateForExperiment(buffer: DoubleArray) {
+        val winSize5min = 5 * 60 * SAMPLE_RATE
+        val winSize30s = 30 * SAMPLE_RATE
+
+        // 5min 滑动窗口 RMSSD（优先），不足时用已有数据计算
+        var feedbackRmssd = 0.0
+        if (buffer.size >= winSize5min) {
+            val data = removeDcAndScale(buffer.takeLast(winSize5min).toDoubleArray())
+            feedbackRmssd = EcgProcessor.calculateRMSSD(data)
+        } else if (buffer.size >= winSize30s) {
+            // buffer 不足 5min 但已有 30s 以上数据，用全部可用数据计算
+            val data = removeDcAndScale(buffer)
+            feedbackRmssd = EcgProcessor.calculateRMSSD(data)
+        }
+
+        // UI RMSSD: 每30s更新一次，值来自5min滑动窗口
+        experimentUiUpdateCounter++
+        var uiRmssd = _metricsFlow.value.rmssd // 保持上次UI值
+        if (experimentUiUpdateCounter >= EXPERIMENT_UI_UPDATE_INTERVAL) {
+            experimentUiUpdateCounter = 0
+            uiRmssd = feedbackRmssd
+        } else if (uiRmssd == 0.0 && feedbackRmssd > 0.0) {
+            // 首次有有效数据时立即更新
+            uiRmssd = feedbackRmssd
+        }
+
+        // 心率: 每3秒计算一次 (30s滑动窗口，EcgProcessor内部使用中位数RR间期，天然抗异常值)
+        experimentHrCounter++
+        var uiHeartRate = _metricsFlow.value.heartRate
+        if (experimentHrCounter >= HR_CALC_INTERVAL) {
+            experimentHrCounter = 0
+            if (buffer.size >= winSize30s) {
+                val hrData = removeDcAndScale(buffer.takeLast(winSize30s).toDoubleArray())
+                uiHeartRate = EcgProcessor.calculateHeartRate(hrData).toDouble()
+            } else if (buffer.size > SAMPLE_RATE * 5) {
+                // 数据不足30s但有5s以上时也尝试计算
+                val hrData = removeDcAndScale(buffer)
+                uiHeartRate = EcgProcessor.calculateHeartRate(hrData).toDouble()
+            }
+        }
+
+        _metricsFlow.emit(EcgMetricsState(
+            heartRate = uiHeartRate,
+            rmssd = uiRmssd,
+            strategyFeedbackValue = feedbackRmssd,
+            isValidForFeedback = feedbackRmssd > 0
+        ))
+    }
+
+    /**
+     * 数据预处理：归一化到标准幅度范围
+     * 只做缩放，不再减均值——去基线由 EcgProcessor 内部的带通滤波器负责。
+     * 全局去均值在长窗口(5min)上会因基线漂移而产生偏差。
+     */
+    private fun removeDcAndScale(data: DoubleArray): DoubleArray {
+        if (data.isEmpty()) return DoubleArray(0)
+        return DoubleArray(data.size) { i ->
+            data[i] / VOLTAGE_SCALE
+        }
+    }
+
+    fun clearData() {
+        synchronized(rawDataBuffer) { rawDataBuffer.clear() }
+        processCounter = 0
+        experimentUiUpdateCounter = 0
+        experimentHrCounter = 0
+        baselineRmssdList.clear()
+        _metricsFlow.tryEmit(EcgMetricsState())
+    }
+}

@@ -1,0 +1,145 @@
+package com.example.platform.ui.fragments
+
+import android.os.Bundle
+import android.util.Log
+import android.view.View
+import android.widget.TextView
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.activityViewModels // 需要 fragment-ktx 依赖
+import com.example.platform.R
+import com.example.platform.controller.MainActivity
+import com.example.platform.viewmodel.DeviceViewModel
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.ChipGroup
+
+// 1. 直接在构造函数中传入 layout ID，省去 onCreateView
+class DeviceFragment : Fragment(R.layout.fragment_device) {
+
+    // 2. 使用 KTX 委托初始化 ViewModel，自动绑定到 Activity 作用域，实现共享
+    private val viewModel: DeviceViewModel by activityViewModels()
+
+    // 3. 快捷获取 MainActivity 的属性，避免在 onAttach 中手动强转
+    private val mainActivity: MainActivity
+    get() = requireActivity() as MainActivity
+
+    companion object {
+        private const val TAG = "DeviceFragment"
+    }
+
+    // 视图控件声明
+    private lateinit var btnBluetoothScan: MaterialButton
+    private lateinit var btnConnectECG: MaterialButton
+    private lateinit var btnConnectVNS: MaterialButton
+    private lateinit var btnCollect: MaterialButton
+    private lateinit var btnStopCollect: MaterialButton
+    private lateinit var btnTransfer: MaterialButton
+    private lateinit var btnStopTransfer: MaterialButton
+    private lateinit var channelChipGroup: ChipGroup
+
+    private lateinit var device1State: TextView
+    private lateinit var device1Connected: TextView
+    private lateinit var device2State: TextView
+    private lateinit var device2Connected: TextView
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        initView(view)
+        initEvent()
+    }
+
+    private fun initView(view: View) {
+        // 使用 apply 块或者直接赋值均可，这里保持简单清晰
+        btnBluetoothScan = view.findViewById(R.id.bluetooth_scan)
+        btnConnectECG = view.findViewById(R.id.btn_connect_device1)
+        btnConnectVNS = view.findViewById(R.id.btn_connect_device2)
+        btnCollect = view.findViewById(R.id.btn_collect_device1)
+        btnStopCollect = view.findViewById(R.id.btn_stop_collect_device1)
+        btnStopTransfer = view.findViewById(R.id.btn_stop_transfer_device1)
+        btnTransfer = view.findViewById(R.id.btn_transfer_device1)
+
+        device1State = view.findViewById(R.id.device1_state)
+        device1Connected = view.findViewById(R.id.device1_connected_text)
+        device2State = view.findViewById(R.id.device2_state)
+        device2Connected = view.findViewById(R.id.device2_connected_text)
+        channelChipGroup = view.findViewById(R.id.channel_chip_group)
+
+        // 同步当前通道状态到 UI（显式处理所有通道，确保默认1通道）
+        when (mainActivity.tvnsController.channel) {
+            0x01.toByte() -> channelChipGroup.check(R.id.chip_channel_1)
+            0x02.toByte() -> channelChipGroup.check(R.id.chip_channel_2)
+            0x04.toByte() -> channelChipGroup.check(R.id.chip_channel_3)
+        }
+    }
+
+    private fun initEvent() {
+        // Lambda 表达式简化点击事件
+        btnBluetoothScan.setOnClickListener { mainActivity.checkAndRequestPermissions() }
+        btnConnectECG.setOnClickListener { mainActivity.connectECGDevice() }
+        btnConnectVNS.setOnClickListener { mainActivity.connectVNSDevice() }
+
+        channelChipGroup.setOnCheckedChangeListener { _, checkedId ->
+            val newChannel = when (checkedId) {
+                R.id.chip_channel_1 -> 0x01.toByte()
+                R.id.chip_channel_2 -> 0x02.toByte()
+                R.id.chip_channel_3 -> 0x04.toByte()
+                else -> return@setOnCheckedChangeListener
+            }
+            mainActivity.tvnsController.channel = newChannel
+            Log.i(TAG, "刺激通道切换: 0x${String.format("%02X", newChannel)}")
+        }
+
+        // 局部变量直接查找，不需要提升为成员变量
+        requireView().findViewById<View>(R.id.btn_return).setOnClickListener {
+            parentFragmentManager.popBackStack()
+        }
+
+        // 4. 简化 Boolean 判断：Kotlin 中 Nullable Boolean 直接 == true 即可，无需 Boolean.TRUE.equals
+        btnCollect.setOnClickListener {
+            if (viewModel.device1Connected.value == true) {
+                mainActivity.ctrlECGCollect(true)
+            }
+        }
+
+        btnStopCollect.setOnClickListener {
+            if (viewModel.device1Connected.value == true) {
+                mainActivity.ctrlECGCollect(false)
+            }
+        }
+
+        btnTransfer.setOnClickListener {
+            if (viewModel.device1Connected.value == true) {
+                mainActivity.ctrlECGTransfer(true)
+            }
+        }
+
+        btnStopTransfer.setOnClickListener {
+            if (viewModel.device1Connected.value == true) {
+                mainActivity.ctrlECGTransfer(false)
+            }
+        }
+
+        // 5. 观察 LiveData
+        observeViewModel()
+    }
+
+    private fun observeViewModel() {
+        // Device 1 状态
+        viewModel.device1Online.observe(viewLifecycleOwner) { isOnline ->
+                // 这里自动处理了空安全，如果 isOnline 是 null，elvis 表达式会处理或者 == true 为 false
+                device1State.text = if (isOnline == true) "设备在线" else "设备离线"
+        }
+
+        viewModel.device1Connected.observe(viewLifecycleOwner) { isConnected ->
+                device1Connected.text = if (isConnected == true) "已连接" else "未连接"
+        }
+
+        // Device 2 状态
+        viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->
+                device2State.text = if (isOnline == true) "设备在线" else "设备离线"
+        }
+
+        viewModel.device2Connected.observe(viewLifecycleOwner) { isConnected ->
+                device2Connected.text = if (isConnected == true) "已连接" else "未连接"
+        }
+    }
+}
