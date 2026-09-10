@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="20dp">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="治疗记录" android:textColor="#1E293B"
+        android:textSize="24sp" android:textStyle="bold" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginTop="4dp" android:text="管理腕带 ECG 和采集事件文件"
+        android:textColor="#64748B" android:textSize="14sp" />
+    <TextView android:id="@+id/empty_text" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="center"
+        android:text="暂无治疗记录" android:textColor="#94A3B8" android:textSize="16sp" />
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/records_scroll" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_marginTop="14dp"
+        android:layout_weight="1" android:visibility="gone">
+        <LinearLayout android:id="@+id/records_container"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </androidx.core.widget.NestedScrollView>
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btn_return" style="@style/Widget.Material3.Button.OutlinedButton"
+        android:visibility="gone"
+        android:layout_width="220dp" android:layout_height="56dp"
+        android:layout_gravity="center_horizontal" android:layout_marginTop="16dp"
+        android:text="返回" android:textColor="#4F46E5" android:textSize="16sp" />
+</LinearLayout>

@@ -69,6 +69,10 @@ class NaviFragment : Fragment() {
         view.findViewById<MaterialCardView>(R.id.experiment_card).setOnClickListener {
             mainActivity.onModeChanged(AppMode.EXPERIMENT)
         }
+
+        view.findViewById<MaterialCardView>(R.id.records_card).setOnClickListener {
+            mainActivity.showTreatmentRecordsFragment()
+        }
     }
 
     companion object {

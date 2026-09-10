@@ -32,14 +32,17 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private lateinit var btnConnectVNS: MaterialButton
     private lateinit var btnCollect: MaterialButton
     private lateinit var btnStopCollect: MaterialButton
-    private lateinit var btnTransfer: MaterialButton
-    private lateinit var btnStopTransfer: MaterialButton
     private lateinit var channelChipGroup: ChipGroup
 
     private lateinit var device1State: TextView
     private lateinit var device1Connected: TextView
     private lateinit var device2State: TextView
     private lateinit var device2Connected: TextView
+    private lateinit var wristbandStatus: TextView
+    private lateinit var wristbandStatistics: TextView
+    private lateinit var wristbandLatestHex: TextView
+    private lateinit var wristbandEcgStatistics: TextView
+    private lateinit var wristbandRecordingStatus: TextView
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -54,14 +57,16 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         btnConnectVNS = view.findViewById(R.id.btn_connect_device2)
         btnCollect = view.findViewById(R.id.btn_collect_device1)
         btnStopCollect = view.findViewById(R.id.btn_stop_collect_device1)
-        btnStopTransfer = view.findViewById(R.id.btn_stop_transfer_device1)
-        btnTransfer = view.findViewById(R.id.btn_transfer_device1)
-
         device1State = view.findViewById(R.id.device1_state)
         device1Connected = view.findViewById(R.id.device1_connected_text)
         device2State = view.findViewById(R.id.device2_state)
         device2Connected = view.findViewById(R.id.device2_connected_text)
         channelChipGroup = view.findViewById(R.id.channel_chip_group)
+        wristbandStatus = view.findViewById(R.id.wristband_status)
+        wristbandStatistics = view.findViewById(R.id.wristband_statistics)
+        wristbandLatestHex = view.findViewById(R.id.wristband_latest_hex)
+        wristbandEcgStatistics = view.findViewById(R.id.wristband_ecg_statistics)
+        wristbandRecordingStatus = view.findViewById(R.id.wristband_recording_status)
 
         // 同步当前通道状态到 UI（显式处理所有通道，确保默认1通道）
         when (mainActivity.tvnsController.channel) {
@@ -106,18 +111,6 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
             }
         }
 
-        btnTransfer.setOnClickListener {
-            if (viewModel.device1Connected.value == true) {
-                mainActivity.ctrlECGTransfer(true)
-            }
-        }
-
-        btnStopTransfer.setOnClickListener {
-            if (viewModel.device1Connected.value == true) {
-                mainActivity.ctrlECGTransfer(false)
-            }
-        }
-
         // 5. 观察 LiveData
         observeViewModel()
     }
@@ -131,7 +124,15 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
         viewModel.device1Connected.observe(viewLifecycleOwner) { isConnected ->
                 device1Connected.text = if (isConnected == true) "已连接" else "未连接"
+                btnCollect.isEnabled = isConnected == true
+                btnStopCollect.isEnabled = isConnected == true
         }
+
+        viewModel.wristbandStatus.observe(viewLifecycleOwner) { wristbandStatus.text = it }
+        viewModel.wristbandStatistics.observe(viewLifecycleOwner) { wristbandStatistics.text = it }
+        viewModel.wristbandLatestHex.observe(viewLifecycleOwner) { wristbandLatestHex.text = it }
+        viewModel.wristbandEcgStatistics.observe(viewLifecycleOwner) { wristbandEcgStatistics.text = it }
+        viewModel.wristbandRecordingStatus.observe(viewLifecycleOwner) { wristbandRecordingStatus.text = it }
 
         // Device 2 状态
         viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->

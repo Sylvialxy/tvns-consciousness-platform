@@ -485,6 +485,7 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_return"
+            android:visibility="gone"
             style="@style/Widget.Material3.Button.ElevatedButton"
             android:layout_width="0dp"
             android:layout_height="65dp"

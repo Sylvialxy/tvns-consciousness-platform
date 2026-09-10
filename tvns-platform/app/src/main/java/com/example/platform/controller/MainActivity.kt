@@ -29,12 +29,20 @@ import com.example.platform.utils.Constants.REQUEST_CODE_PERMISSIONS
 import com.example.platform.utils.FormattedTime
 import com.example.platform.viewmodel.MainViewModel
 import com.google.android.material.appbar.MaterialToolbar
+import com.example.platform.wristband.WristbandBleClient
+import com.example.platform.wristband.WristbandCallback
+import com.example.platform.wristband.WristbandEcgFrame
+import com.example.platform.wristband.WristbandSessionRecorder
+import com.example.platform.wristband.WristbandCsvExporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.ZoneId
 
 
 @SuppressLint("MissingPermission")
-class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.BluetoothListener {
+class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.BluetoothListener, WristbandCallback {
     // 管理各个页面
     private val deviceFragment = DeviceFragment()
     private val presetFragment = PresetFragment()
@@ -44,10 +52,14 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     private val tvnsFragment = TVNSFragment()
     private val baseFragment = BaseFragment()
     private val experimentFragment = ExperimentFragment()
+    private val treatmentRecordsFragment = TreatmentRecordsFragment()
 
     // 蓝牙通信客户端
     private lateinit var bleClient: BleClient // 低功耗蓝牙客户端
     private lateinit var bluetoothClient: BluetoothClient // 经典蓝牙客户端
+    private lateinit var wristbandClient: WristbandBleClient
+    private lateinit var wristbandRecorder: WristbandSessionRecorder
+    private lateinit var wristbandCsvExporter: WristbandCsvExporter
 
     // MVVM 架构
     private lateinit var deviceViewModel: DeviceViewModel
@@ -57,6 +69,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     private var vnsDevice: BluetoothDevice? = null
 
     private var currentMode = AppMode.IDLE
+    private var wristbandPermissionRequestPending = false
 
     // 声明 Controller
     lateinit var tvnsController: TvnsController
@@ -92,7 +105,9 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         // 保持屏幕常亮
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        initView()
+        if (savedInstanceState == null) {
+            initView()
+        }
         initToolbar()
 
         // 蓝牙模块
@@ -100,6 +115,9 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         bleClient.setBleCallback(this)
         bluetoothClient = BluetoothClient.getInstance(this)
         bluetoothClient.setListener(this)
+        wristbandClient = WristbandBleClient(this, this)
+        wristbandRecorder = WristbandSessionRecorder(this)
+        wristbandCsvExporter = WristbandCsvExporter(this)
 
         // 初始化 Controller
         // 将 ViewModel 的连接状态判断通过 Lambda 传进去
@@ -117,7 +135,10 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     private fun initView() {
-        loadFragment(naviFragment)
+        supportFragmentManager
+            .beginTransaction()
+            .replace(R.id.fragment_container, naviFragment)
+            .commit()
     }
 
     private fun initToolbar() {
@@ -128,13 +149,18 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         // 2. 设置标题 (XML中已设置，这里是为了保险或动态修改)
         supportActionBar?.title = "自适应反馈的 tVNS 干预系统"
 
-        // 3. 启用返回按钮 (左上角的小箭头)
-        supportActionBar?.setDisplayHomeAsUpEnabled(true)
-        supportActionBar?.setDisplayShowHomeEnabled(true)
+        fun updateNavigationIcon() {
+            supportActionBar?.setDisplayHomeAsUpEnabled(
+                supportFragmentManager.backStackEntryCount > 0
+            )
+        }
+        supportFragmentManager.addOnBackStackChangedListener { updateNavigationIcon() }
+        updateNavigationIcon()
 
-        // 4. 设置返回按钮点击事件 -> 退出 Activity
         toolbar.setNavigationOnClickListener {
-            finish() // 结束当前 Activity
+            if (supportFragmentManager.backStackEntryCount > 0) {
+                supportFragmentManager.popBackStack()
+            }
         }
     }
 
@@ -154,6 +180,10 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     fun showPresetFragment() {
         loadFragment(presetFragment)
+    }
+
+    fun showTreatmentRecordsFragment() {
+        loadFragment(treatmentRecordsFragment)
     }
 
     fun onModeChanged(mode: AppMode) {
@@ -177,8 +207,26 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     // --- 蓝牙连接逻辑 ---
 
     fun connectECGDevice() {
-        // 弹出扫描列表供用户选择目标心电设备
-        bleClient.searchDevice()
+        connectWristbandDevice()
+    }
+
+    private fun connectWristbandDevice() {
+        val requiredPermissions = arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+        if (requiredPermissions.any {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }) {
+            wristbandPermissionRequestPending = true
+            ActivityCompat.requestPermissions(this, requiredPermissions, REQUEST_CODE_PERMISSIONS)
+            return
+        }
+        if (!wristbandClient.isBluetoothEnabled()) {
+            Toast.makeText(this, "请先打开蓝牙", Toast.LENGTH_SHORT).show()
+            return
+        }
+        wristbandClient.searchDevice()
     }
 
     fun connectVNSDevice() {
@@ -192,13 +240,42 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     // --- 采集与传输控制 ---
 
     fun ctrlECGCollect(turnOn: Boolean) {
-        // 发送采集指令
-        val timeParam = if (turnOn) getFormattedDateTime() else null
-        bleClient.sendControlCommand(ByteUtil.packCollectCommand(turnOn, timeParam))
-        if (turnOn)
-            Toast.makeText(this, "开始采集", Toast.LENGTH_SHORT).show()
-        else
-            Toast.makeText(this, "停止采集", Toast.LENGTH_SHORT).show()
+        if (turnOn) {
+            try {
+                val files = wristbandRecorder.start()
+                if (wristbandClient.startCollection()) {
+                    wristbandRecorder.writeEvent("COLLECTION_START", "WRISTBAND", "COMMAND_SUBMITTED", "")
+                    deviceViewModel.setWristbandRecordingStatus("正在保存：${files.sessionId}")
+                    Toast.makeText(this, "开始采集并记录 CSV", Toast.LENGTH_SHORT).show()
+                } else {
+                    wristbandRecorder.stop("COMMAND_REJECTED")
+                }
+            } catch (error: Exception) {
+                deviceViewModel.setWristbandRecordingStatus("创建 CSV 失败：${error.message}")
+                Toast.makeText(this, "创建采集文件失败", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val commandSubmitted = wristbandClient.stopCollection()
+            val files = wristbandRecorder.stop(if (commandSubmitted) "COMMAND_SUBMITTED" else "COMMAND_REJECTED")
+            if (files != null) {
+                deviceViewModel.setWristbandRecordingStatus("正在导出 CSV...")
+                lifecycleScope.launch(Dispatchers.IO) {
+                    try {
+                        val exportedPath = wristbandCsvExporter.export(files)
+                        deviceViewModel.setWristbandRecordingStatus("已导出：$exportedPath")
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "CSV 已导出到下载/tVNS", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (error: Exception) {
+                        deviceViewModel.setWristbandRecordingStatus("导出失败，原件已保存：${files.ecgFile.parent}")
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "CSV 导出失败：${error.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            Toast.makeText(this, "停止采集并保存 CSV", Toast.LENGTH_SHORT).show()
+        }
 
     }
 
@@ -243,8 +320,12 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         if (requestCode == REQUEST_CODE_PERMISSIONS) {
             val allPermissionsGranted = grantResults.all { it == PackageManager.PERMISSION_GRANTED }
             if (allPermissionsGranted) {
-                onAllPermissionsGranted()
+                if (wristbandPermissionRequestPending) {
+                    wristbandPermissionRequestPending = false
+                    connectWristbandDevice()
+                } else onAllPermissionsGranted()
             } else {
+                wristbandPermissionRequestPending = false
                 onPermissionsDenied()
             }
         }
@@ -304,6 +385,54 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     override fun onDisconnected() {
         deviceViewModel.setDevice2Connected(false)
+    }
+
+    override fun onWristbandFound(device: BluetoothDevice, rssi: Int) {
+        deviceViewModel.setDevice1Online(true)
+    }
+
+    override fun onWristbandStateChanged(state: String, connected: Boolean) {
+        deviceViewModel.setWristbandStatus(state)
+        deviceViewModel.setDevice1Connected(connected)
+    }
+
+    override fun onWristbandReady(device: BluetoothDevice) {
+        deviceViewModel.setDevice1Name(device.name ?: device.address)
+        deviceViewModel.setWristbandStatus("腕带已就绪：${device.name ?: device.address}")
+    }
+
+    override fun onWristbandData(data: ByteArray, packetCount: Long, byteCount: Long) {
+        deviceViewModel.setWristbandStatistics(packetCount, byteCount)
+        val preview = data.take(24).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+        deviceViewModel.setWristbandLatestHex(if (data.size > 24) "$preview …" else preview)
+    }
+
+    override fun onWristbandEcgStatistics(
+        validFrames: Long,
+        checksumErrors: Long,
+        lostFrames: Long,
+        latestMv: Double
+    ) {
+        deviceViewModel.setWristbandEcgStatistics(validFrames, checksumErrors, lostFrames, latestMv)
+    }
+
+    override fun onWristbandEcgFrame(frame: WristbandEcgFrame, receivedTimeMs: Long) {
+        try {
+            wristbandRecorder.appendFrame(frame, receivedTimeMs)
+        } catch (error: Exception) {
+            deviceViewModel.setWristbandRecordingStatus("写入 CSV 失败：${error.message}")
+        }
+    }
+
+    override fun onWristbandError(message: String) {
+        deviceViewModel.setWristbandStatus(message)
+        runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+    }
+
+    override fun onDestroy() {
+        wristbandRecorder.close()
+        wristbandClient.close()
+        super.onDestroy()
     }
 
 }
