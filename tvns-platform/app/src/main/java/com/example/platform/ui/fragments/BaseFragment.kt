@@ -80,6 +80,7 @@ class BaseFragment : Fragment() {
 
         // --- 初始化心电图控件 ---
         ecgView = view.findViewById(R.id.ecgView)
+        ecgView?.setSampleRate(250)
         ecgView?.setRange(-0.3f, 0.7f)
 
         // --- 设置倒计时监听 ---
@@ -139,6 +140,7 @@ class BaseFragment : Fragment() {
         // 3. 停止动画
         restAnimator?.cancel()
         breathAnimator?.cancel()
+
     }
 
     private fun onCollectionFinished() {

@@ -18,6 +18,7 @@ class EcgDataRepository private constructor() {
     }
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val wristbandResampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
 
     // --- 状态控制 ---
     private var currentMode = AppMode.IDLE
@@ -390,6 +391,30 @@ class EcgDataRepository private constructor() {
     }
 
     /**
+     * 腕带数据在 BLE 层已经完成拆包和 24 位有符号数到 mV 的换算。
+     * 这里先接通实时绘图。指标算法仍按旧设备 200 Hz 编写，而腕带为 250 Hz，
+     * 因此暂不把腕带样本送入旧算法缓存，避免生成错误指标。
+     */
+    fun onWristbandSamplesReceived(samplesMv: DoubleArray) {
+        if (currentMode == AppMode.IDLE || samplesMv.isEmpty()) return
+        scope.launch {
+            // 显示保持腕带原生 250 Hz；算法分支转换成原项目所需的 200 Hz。
+            _waveformFlow.emit(samplesMv.copyOf())
+            val resampledMv = wristbandResampler.process(samplesMv)
+            val rawEquivalent = resampledMv.map { (it * VOLTAGE_SCALE).toInt() }
+            synchronized(rawDataBuffer) {
+                rawDataBuffer.addAll(rawEquivalent)
+                while (rawDataBuffer.size > MAX_BUFFER_SIZE) rawDataBuffer.removeFirst()
+            }
+            processCounter += rawEquivalent.size
+            if (processCounter >= CALC_INTERVAL) {
+                processCounter %= CALC_INTERVAL
+                dispatchCalculation()
+            }
+        }
+    }
+
+    /**
      * 数据预处理：归一化到标准幅度范围
      * 只做缩放，不再减均值——去基线由 EcgProcessor 内部的带通滤波器负责。
      * 全局去均值在长窗口(5min)上会因基线漂移而产生偏差。
@@ -407,6 +432,7 @@ class EcgDataRepository private constructor() {
         experimentUiUpdateCounter = 0
         experimentHrCounter = 0
         baselineRmssdList.clear()
+        wristbandResampler.reset()
         _metricsFlow.tryEmit(EcgMetricsState())
     }
 }

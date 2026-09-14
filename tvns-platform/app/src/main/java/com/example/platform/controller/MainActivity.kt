@@ -417,6 +417,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandEcgFrame(frame: WristbandEcgFrame, receivedTimeMs: Long) {
+        mainViewModel.pushWristbandWaveform(frame.millivoltSamples)
         try {
             wristbandRecorder.appendFrame(frame, receivedTimeMs)
         } catch (error: Exception) {

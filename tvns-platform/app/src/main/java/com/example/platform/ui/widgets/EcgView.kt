@@ -28,9 +28,9 @@ class EcgView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     // --- 配置参数 ---
-    private val sampleRate = 200
+    private var sampleRate = 200
     private val windowSeconds = 10
-    private val maxPointCount = sampleRate * windowSeconds
+    private val maxPointCount: Int get() = sampleRate * windowSeconds
 
     // --- 双缓冲数据池 ---
     private val rawDataQueue = ConcurrentLinkedQueue<Double>()
@@ -72,8 +72,8 @@ class EcgView @JvmOverloads constructor(
     //             从第二个样本起正常运行，避免 DC 瞬态。
     // =========================================================================
 
-    private val hpAlpha = 1.0 / (1.0 + 2.0 * PI * 0.5 / sampleRate)    // ≈ 0.984
-    private val lpAlpha = 1.0 - exp(-2.0 * PI * 40.0 / sampleRate)     // ≈ 0.717
+    private val hpAlpha: Double get() = 1.0 / (1.0 + 2.0 * PI * 0.5 / sampleRate)
+    private val lpAlpha: Double get() = 1.0 - exp(-2.0 * PI * 40.0 / sampleRate)
 
     // 滤波器状态 (null = 未初始化)
     private var hpPrevIn: Double? = null    // x[n-1]
@@ -147,6 +147,18 @@ class EcgView @JvmOverloads constructor(
         while (rawDataQueue.size > sampleRate * 2) {
             rawDataQueue.poll()
         }
+    }
+
+    /** 配置当前数据源采样率，用于显示速度、窗口长度和滤波系数。 */
+    fun setSampleRate(hz: Int) {
+        require(hz > 0) { "采样率必须大于 0" }
+        if (sampleRate == hz) return
+        sampleRate = hz
+        rawDataQueue.clear()
+        displayQueue.clear()
+        fractionalPoints = 0.0
+        resetFilters()
+        invalidate()
     }
 
     override fun onAttachedToWindow() {
