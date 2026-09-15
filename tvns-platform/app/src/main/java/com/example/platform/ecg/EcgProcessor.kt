@@ -74,7 +74,7 @@ object EcgProcessor {
     }
 
     /**
-     * step3 平滑信号（滑动窗口平均）移动窗口积分 (150 ms = 30 点 @ 200 Hz)
+     * step3 平滑信号（滑动窗口平均）移动窗口积分 (120 ms = 24 点 @ 200 Hz)
      */
     private fun movingWindowIntegrate(signal: DoubleArray, windowSize: Int): DoubleArray {
         val result = DoubleArray(signal.size)
@@ -133,7 +133,7 @@ object EcgProcessor {
         val bandpassed = bandpassFilterForQRS(dcRemoved)
 
         // Step 2: Pan-Tompkins 处理链
-        val windowSizeInPoints = (samplingRate * 0.12).toInt() // 150ms 积分窗口
+        val windowSizeInPoints = (samplingRate * 0.12).toInt() // 120ms 积分窗口
         val processedData = movingWindowIntegrate(
             square(differentiate(bandpassed)),
             windowSizeInPoints

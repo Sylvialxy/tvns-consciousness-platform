@@ -242,6 +242,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     fun ctrlECGCollect(turnOn: Boolean) {
         if (turnOn) {
             try {
+                deviceViewModel.resetWristbandCollectionStatistics()
                 val files = wristbandRecorder.start()
                 if (wristbandClient.startCollection()) {
                     wristbandRecorder.writeEvent("COLLECTION_START", "WRISTBAND", "COMMAND_SUBMITTED", "")
@@ -256,6 +257,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
             }
         } else {
             val commandSubmitted = wristbandClient.stopCollection()
+            deviceViewModel.resetWristbandCollectionStatistics()
             val files = wristbandRecorder.stop(if (commandSubmitted) "COMMAND_SUBMITTED" else "COMMAND_REJECTED")
             if (files != null) {
                 deviceViewModel.setWristbandRecordingStatus("正在导出 CSV...")

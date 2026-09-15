@@ -71,6 +71,13 @@ public class DeviceViewModel extends ViewModel {
     public LiveData<String> getWristbandRecordingStatus() { return wristbandRecordingStatus; }
     public void setWristbandRecordingStatus(String status) { wristbandRecordingStatus.postValue(status); }
 
+    /** Reset values that belong to one acquisition session while keeping connection state. */
+    public void resetWristbandCollectionStatistics() {
+        wristbandStatistics.setValue("接收 0 包 / 0 字节");
+        wristbandLatestHex.setValue("暂无数据");
+        wristbandEcgStatistics.setValue("ECG 等待数据帧");
+    }
+
     public void setDevice1Online(boolean isOnline) {
         device1Online.postValue(isOnline);
     }

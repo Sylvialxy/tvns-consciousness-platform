@@ -8,20 +8,21 @@ import android.graphics.Path
 import android.util.AttributeSet
 import android.view.Choreographer
 import android.view.View
+import com.example.platform.ecg.BiquadNotchFilter
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.PI
 import kotlin.math.exp
 
 /**
- * 商用级 ECG 实时波形显示控件
+ * ECG 实时监测波形显示控件（开发与科研观察用途）
  *
- * 滤波链路（AHA/IEC 标准心电监测模式）:
- *   原始ADC → 电压缩放 → 0.5Hz高通(去基线) → 40Hz低通(去毛刺) → 自适应Y轴 → 绘制
+ * 显示链路:
+ *   原始mV → 0.5Hz高通 → 50Hz陷波 → 40Hz低通 → 自适应Y轴 → 绘制
  *
  * 特性:
  *   - 双缓冲数据池：蓝牙批量包 → 恒速取样，消除帧间跳跃
  *   - 自适应Y轴：根据信号极值平滑缩放，适配不同设备/导联幅度
- *   - 白底黑线标准ECG显示风格
+ *   - 白底黑线和心电网格显示风格；纵轴为自适应缩放，不用于诊断幅值测量
  */
 class EcgView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
@@ -57,7 +58,7 @@ class EcgView @JvmOverloads constructor(
     private var adaptiveYMin = -0.5
 
     // =========================================================================
-    // 商用级 0.5-40Hz 带通滤波器 (用于实时显示)
+    // 0.5-40Hz 监测显示滤波器
     // =========================================================================
     //
     // [1] 0.5Hz 一阶 IIR 高通 —— 去除呼吸基线漂移
@@ -79,6 +80,7 @@ class EcgView @JvmOverloads constructor(
     private var hpPrevIn: Double? = null    // x[n-1]
     private var hpPrevOut: Double? = null   // y_hp[n-1]
     private var lpPrevOut: Double? = null   // y_lp[n-1]
+    private var displayNotch = BiquadNotchFilter(sampleRateHz = sampleRate)
 
     // --- 帧同步 ---
     private var lastFrameTime = 0L
@@ -117,12 +119,15 @@ class EcgView @JvmOverloads constructor(
                     hpPrevOut = hpOut
                 }
 
+                // --- 50Hz 陷波：抑制电源、接地和共模耦合造成的工频干扰 ---
+                val notchOut = displayNotch.process(hpOut)
+
                 // --- 40Hz 低通滤波 ---
                 val lpOut: Double
                 if (lpPrevOut == null) {
-                    lpOut = hpOut
+                    lpOut = notchOut
                 } else {
-                    lpOut = lpAlpha * hpOut + (1.0 - lpAlpha) * lpPrevOut!!
+                    lpOut = lpAlpha * notchOut + (1.0 - lpAlpha) * lpPrevOut!!
                 }
                 lpPrevOut = lpOut
 
@@ -154,6 +159,7 @@ class EcgView @JvmOverloads constructor(
         require(hz > 0) { "采样率必须大于 0" }
         if (sampleRate == hz) return
         sampleRate = hz
+        displayNotch = BiquadNotchFilter(sampleRateHz = sampleRate)
         rawDataQueue.clear()
         displayQueue.clear()
         fractionalPoints = 0.0
@@ -183,6 +189,7 @@ class EcgView @JvmOverloads constructor(
         hpPrevIn = null
         hpPrevOut = null
         lpPrevOut = null
+        displayNotch.reset()
     }
 
     override fun onDraw(canvas: Canvas) {

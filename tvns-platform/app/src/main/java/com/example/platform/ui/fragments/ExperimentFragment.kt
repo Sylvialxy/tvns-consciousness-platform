@@ -139,6 +139,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
 
     private fun initView(view: View) {
         ecgView = view.findViewById(R.id.ecg_view)
+        ecgView.setSampleRate(250)
 
         phaseText = view.findViewById(R.id.phase_text)
         timerText = view.findViewById(R.id.timer_text)

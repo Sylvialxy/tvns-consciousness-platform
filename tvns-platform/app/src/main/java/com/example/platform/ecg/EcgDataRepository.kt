@@ -18,6 +18,7 @@ class EcgDataRepository private constructor() {
     }
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val wristbandAlgorithmNotch = BiquadNotchFilter(sampleRateHz = 250)
     private val wristbandResampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
 
     // --- 状态控制 ---
@@ -122,7 +123,6 @@ class EcgDataRepository private constructor() {
     fun onRawBytesReceived(bytes: ByteArray) {
         // IDLE 模式下完全不处理，节省资源
         if (currentMode == AppMode.IDLE) return
-        Log.i(TAG, "ECGRepo, onRawBytesReceived: ")
 
         scope.launch {
             val ecgDataList = try {
@@ -392,25 +392,27 @@ class EcgDataRepository private constructor() {
 
     /**
      * 腕带数据在 BLE 层已经完成拆包和 24 位有符号数到 mV 的换算。
-     * 这里先接通实时绘图。指标算法仍按旧设备 200 Hz 编写，而腕带为 250 Hz，
-     * 因此暂不把腕带样本送入旧算法缓存，避免生成错误指标。
+     * 显示和 CSV 保持腕带原生 250 Hz；算法分支经 50 Hz 陷波和 250→200 Hz
+     * 重采样后送入旧指标算法。
      */
     fun onWristbandSamplesReceived(samplesMv: DoubleArray) {
         if (currentMode == AppMode.IDLE || samplesMv.isEmpty()) return
+        // BLE 回调按包到达顺序执行；滤波与重采样在此同步完成，避免多个协程改变包顺序。
+        val algorithmInputMv = wristbandAlgorithmNotch.process(samplesMv)
+        val resampledMv = wristbandResampler.process(algorithmInputMv)
+        val rawEquivalent = resampledMv.map { (it * VOLTAGE_SCALE).toInt() }
+        synchronized(rawDataBuffer) {
+            rawDataBuffer.addAll(rawEquivalent)
+            while (rawDataBuffer.size > MAX_BUFFER_SIZE) rawDataBuffer.removeFirst()
+        }
+        processCounter += rawEquivalent.size
+        val shouldCalculate = processCounter >= CALC_INTERVAL
+        if (shouldCalculate) processCounter %= CALC_INTERVAL
+
         scope.launch {
-            // 显示保持腕带原生 250 Hz；算法分支转换成原项目所需的 200 Hz。
+            // 显示保持腕带原始 250 Hz；EcgView 使用独立显示滤波，CSV 不受影响。
             _waveformFlow.emit(samplesMv.copyOf())
-            val resampledMv = wristbandResampler.process(samplesMv)
-            val rawEquivalent = resampledMv.map { (it * VOLTAGE_SCALE).toInt() }
-            synchronized(rawDataBuffer) {
-                rawDataBuffer.addAll(rawEquivalent)
-                while (rawDataBuffer.size > MAX_BUFFER_SIZE) rawDataBuffer.removeFirst()
-            }
-            processCounter += rawEquivalent.size
-            if (processCounter >= CALC_INTERVAL) {
-                processCounter %= CALC_INTERVAL
-                dispatchCalculation()
-            }
+            if (shouldCalculate) dispatchCalculation()
         }
     }
 
@@ -432,6 +434,7 @@ class EcgDataRepository private constructor() {
         experimentUiUpdateCounter = 0
         experimentHrCounter = 0
         baselineRmssdList.clear()
+        wristbandAlgorithmNotch.reset()
         wristbandResampler.reset()
         _metricsFlow.tryEmit(EcgMetricsState())
     }

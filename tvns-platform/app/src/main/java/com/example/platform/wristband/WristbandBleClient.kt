@@ -50,6 +50,7 @@ class WristbandBleClient(
     private var checksumErrors = 0L
     private var lostEcgFrames = 0L
     private var lastEcgSequence: Int? = null
+    @Volatile private var collectionActive = false
     @Volatile private var serviceDiscoveryStarted = false
     private var serviceDiscoveryAttempts = 0
 
@@ -89,9 +90,20 @@ class WristbandBleClient(
         handler.postDelayed(scanTimeout, SCAN_DURATION_MS)
     }
 
-    fun startCollection(): Boolean = writeCommand(WristbandProtocol.START_COLLECTION, "开始采集")
+    fun startCollection(): Boolean {
+        resetCollectionStatistics()
+        collectionActive = true
+        val submitted = writeCommand(WristbandProtocol.START_COLLECTION, "开始采集")
+        if (!submitted) collectionActive = false
+        return submitted
+    }
 
-    fun stopCollection(): Boolean = writeCommand(WristbandProtocol.STOP_COLLECTION, "停止采集")
+    fun stopCollection(): Boolean {
+        val submitted = writeCommand(WristbandProtocol.STOP_COLLECTION, "停止采集")
+        collectionActive = false
+        resetCollectionStatistics()
+        return submitted
+    }
 
     fun disconnect() {
         stopScan()
@@ -110,13 +122,8 @@ class WristbandBleClient(
         scanDialog?.dismiss()
         closeGattOnly()
         connectedDevice = device
-        packetCount = 0
-        byteCount = 0
-        validEcgFrames = 0
-        checksumErrors = 0
-        lostEcgFrames = 0
-        lastEcgSequence = null
-        ecgParser.reset()
+        collectionActive = false
+        resetCollectionStatistics()
         serviceDiscoveryStarted = false
         serviceDiscoveryAttempts = 0
         callback.onWristbandStateChanged("正在连接 ${device.name ?: device.address}", false)
@@ -221,6 +228,8 @@ class WristbandBleClient(
 
     private fun handleNotification(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
         if (characteristic.uuid != WristbandProtocol.NOTIFY_UUID) return
+        // 停止命令之后设备可能仍上报少量已缓存通知，不计入下一次采集会话。
+        if (!collectionActive) return
         packetCount++
         byteCount += data.size
         callback.onWristbandData(data.copyOf(), packetCount, byteCount)
@@ -242,6 +251,16 @@ class WristbandBleClient(
             )
             callback.onWristbandEcgFrame(frame, receivedTimeMs)
         }
+    }
+
+    private fun resetCollectionStatistics() {
+        packetCount = 0
+        byteCount = 0
+        validEcgFrames = 0
+        checksumErrors = 0
+        lostEcgFrames = 0
+        lastEcgSequence = null
+        ecgParser.reset()
     }
 
     private fun writeCommand(command: ByteArray, label: String, showSubmittedState: Boolean = true): Boolean {
