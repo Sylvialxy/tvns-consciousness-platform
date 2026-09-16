@@ -34,6 +34,9 @@ import com.example.platform.wristband.WristbandCallback
 import com.example.platform.wristband.WristbandEcgFrame
 import com.example.platform.wristband.WristbandSessionRecorder
 import com.example.platform.wristband.WristbandCsvExporter
+import com.example.platform.cateye.CatEyeBleClient
+import com.example.platform.cateye.CatEyeCallback
+import com.example.platform.cateye.CatEyeEegFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,7 +45,7 @@ import java.time.ZoneId
 
 
 @SuppressLint("MissingPermission")
-class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.BluetoothListener, WristbandCallback {
+class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.BluetoothListener, WristbandCallback, CatEyeCallback {
     // 管理各个页面
     private val deviceFragment = DeviceFragment()
     private val presetFragment = PresetFragment()
@@ -60,6 +63,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     private lateinit var wristbandClient: WristbandBleClient
     private lateinit var wristbandRecorder: WristbandSessionRecorder
     private lateinit var wristbandCsvExporter: WristbandCsvExporter
+    private lateinit var catEyeClient: CatEyeBleClient
 
     // MVVM 架构
     private lateinit var deviceViewModel: DeviceViewModel
@@ -70,6 +74,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     private var currentMode = AppMode.IDLE
     private var wristbandPermissionRequestPending = false
+    private var catEyePermissionRequestPending = false
 
     // 声明 Controller
     lateinit var tvnsController: TvnsController
@@ -118,6 +123,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         wristbandClient = WristbandBleClient(this, this)
         wristbandRecorder = WristbandSessionRecorder(this)
         wristbandCsvExporter = WristbandCsvExporter(this)
+        catEyeClient = CatEyeBleClient(this, this)
 
         // 初始化 Controller
         // 将 ViewModel 的连接状态判断通过 Lambda 传进去
@@ -229,6 +235,25 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         wristbandClient.searchDevice()
     }
 
+    fun connectCatEyeDevice() {
+        val requiredPermissions = arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+        if (requiredPermissions.any {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }) {
+            catEyePermissionRequestPending = true
+            ActivityCompat.requestPermissions(this, requiredPermissions, REQUEST_CODE_PERMISSIONS)
+            return
+        }
+        if (!catEyeClient.isBluetoothEnabled()) {
+            Toast.makeText(this, "请先打开蓝牙", Toast.LENGTH_SHORT).show()
+            return
+        }
+        catEyeClient.searchDevice()
+    }
+
     fun connectVNSDevice() {
         // scan devices and match device name.
         vnsDevice?.let {
@@ -281,6 +306,17 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     }
 
+    fun ctrlCatEyeCollect(turnOn: Boolean) {
+        if (turnOn) {
+            deviceViewModel.resetCatEyeCollectionStatistics()
+            if (catEyeClient.startCollection()) {
+                Toast.makeText(this, "猫眼 EEG 启动命令已提交", Toast.LENGTH_SHORT).show()
+            }
+        } else if (catEyeClient.stopCollection()) {
+            Toast.makeText(this, "猫眼 EEG 停止命令已提交", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun ctrlECGTransfer(turnOn: Boolean) {
         // 发送传输指令
         bleClient.sendControlCommand(ByteUtil.packTransferCommand(turnOn))
@@ -325,9 +361,13 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                 if (wristbandPermissionRequestPending) {
                     wristbandPermissionRequestPending = false
                     connectWristbandDevice()
+                } else if (catEyePermissionRequestPending) {
+                    catEyePermissionRequestPending = false
+                    connectCatEyeDevice()
                 } else onAllPermissionsGranted()
             } else {
                 wristbandPermissionRequestPending = false
+                catEyePermissionRequestPending = false
                 onPermissionsDenied()
             }
         }
@@ -432,9 +472,47 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     }
 
+    override fun onCatEyeFound(device: BluetoothDevice, rssi: Int) {
+        deviceViewModel.setCatEyeStatus("发现猫眼：${device.name ?: device.address}，RSSI $rssi")
+    }
+
+    override fun onCatEyeStateChanged(state: String, ready: Boolean) {
+        deviceViewModel.setCatEyeStatus(state)
+        deviceViewModel.setCatEyeReady(ready)
+    }
+
+    override fun onCatEyeReady(device: BluetoothDevice) {
+        deviceViewModel.setCatEyeStatus("猫眼已就绪：${device.name ?: device.address}")
+    }
+
+    override fun onCatEyeData(data: ByteArray, packetCount: Long, byteCount: Long) {
+        deviceViewModel.setCatEyeStatistics(packetCount, byteCount)
+        val preview = data.take(24).joinToString(" ") { "%02X".format(it.toInt() and 0xff) }
+        deviceViewModel.setCatEyeLatestHex(if (data.size > 24) "$preview …" else preview)
+    }
+
+    override fun onCatEyeEegStatistics(
+        validFrames: Long,
+        checksumErrors: Long,
+        sampleCount: Long,
+        latestRaw: Short?
+    ) {
+        deviceViewModel.setCatEyeEegStatistics(validFrames, checksumErrors, sampleCount, latestRaw)
+    }
+
+    override fun onCatEyeEegFrame(frame: CatEyeEegFrame, receivedTimeMs: Long) {
+        // 最小闭环只验证 BLE、拆包和计数；换算系数确认后再接实时 EEG 波形。
+    }
+
+    override fun onCatEyeError(message: String) {
+        deviceViewModel.setCatEyeStatus(message)
+        runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+    }
+
     override fun onDestroy() {
         wristbandRecorder.close()
         wristbandClient.close()
+        catEyeClient.close()
         super.onDestroy()
     }
 

@@ -40,6 +40,11 @@ public class DeviceViewModel extends ViewModel {
     private final MutableLiveData<String> wristbandLatestHex = new MutableLiveData<>("暂无数据");
     private final MutableLiveData<String> wristbandEcgStatistics = new MutableLiveData<>("ECG 等待数据帧");
     private final MutableLiveData<String> wristbandRecordingStatus = new MutableLiveData<>("尚未创建采集文件");
+    private final MutableLiveData<Boolean> catEyeReady = new MutableLiveData<>(false);
+    private final MutableLiveData<String> catEyeStatus = new MutableLiveData<>("猫眼未连接");
+    private final MutableLiveData<String> catEyeStatistics = new MutableLiveData<>("EEG 接收 0 包 / 0 字节");
+    private final MutableLiveData<String> catEyeLatestHex = new MutableLiveData<>("暂无猫眼数据");
+    private final MutableLiveData<String> catEyeEegStatistics = new MutableLiveData<>("EEG 等待数据帧");
 
     // 提供 LiveData 给观察者（UI）
     public LiveData<String> getDevice1Name() { return device1Name; }
@@ -76,6 +81,27 @@ public class DeviceViewModel extends ViewModel {
         wristbandStatistics.setValue("接收 0 包 / 0 字节");
         wristbandLatestHex.setValue("暂无数据");
         wristbandEcgStatistics.setValue("ECG 等待数据帧");
+    }
+
+    public LiveData<Boolean> getCatEyeReady() { return catEyeReady; }
+    public void setCatEyeReady(boolean ready) { catEyeReady.postValue(ready); }
+    public LiveData<String> getCatEyeStatus() { return catEyeStatus; }
+    public void setCatEyeStatus(String status) { catEyeStatus.postValue(status); }
+    public LiveData<String> getCatEyeStatistics() { return catEyeStatistics; }
+    public void setCatEyeStatistics(long packets, long bytes) {
+        catEyeStatistics.postValue("EEG 接收 " + packets + " 包 / " + bytes + " 字节");
+    }
+    public LiveData<String> getCatEyeLatestHex() { return catEyeLatestHex; }
+    public void setCatEyeLatestHex(String value) { catEyeLatestHex.postValue(value); }
+    public LiveData<String> getCatEyeEegStatistics() { return catEyeEegStatistics; }
+    public void setCatEyeEegStatistics(long frames, long errors, long samples, Short latestRaw) {
+        String latest = latestRaw == null ? "--" : latestRaw.toString();
+        catEyeEegStatistics.postValue("EEG " + frames + "帧｜校验错" + errors + "｜" + samples + "点｜最新原始值 " + latest);
+    }
+    public void resetCatEyeCollectionStatistics() {
+        catEyeStatistics.setValue("EEG 接收 0 包 / 0 字节");
+        catEyeLatestHex.setValue("暂无猫眼数据");
+        catEyeEegStatistics.setValue("EEG 等待数据帧");
     }
 
     public void setDevice1Online(boolean isOnline) {

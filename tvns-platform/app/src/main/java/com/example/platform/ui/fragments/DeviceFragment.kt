@@ -32,6 +32,9 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private lateinit var btnConnectVNS: MaterialButton
     private lateinit var btnCollect: MaterialButton
     private lateinit var btnStopCollect: MaterialButton
+    private lateinit var btnConnectCatEye: MaterialButton
+    private lateinit var btnStartCatEye: MaterialButton
+    private lateinit var btnStopCatEye: MaterialButton
     private lateinit var channelChipGroup: ChipGroup
 
     private lateinit var device1State: TextView
@@ -43,6 +46,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private lateinit var wristbandLatestHex: TextView
     private lateinit var wristbandEcgStatistics: TextView
     private lateinit var wristbandRecordingStatus: TextView
+    private lateinit var catEyeStatus: TextView
+    private lateinit var catEyeStatistics: TextView
+    private lateinit var catEyeLatestHex: TextView
+    private lateinit var catEyeEegStatistics: TextView
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -67,6 +74,13 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         wristbandLatestHex = view.findViewById(R.id.wristband_latest_hex)
         wristbandEcgStatistics = view.findViewById(R.id.wristband_ecg_statistics)
         wristbandRecordingStatus = view.findViewById(R.id.wristband_recording_status)
+        btnConnectCatEye = view.findViewById(R.id.btn_connect_cateye)
+        btnStartCatEye = view.findViewById(R.id.btn_start_cateye)
+        btnStopCatEye = view.findViewById(R.id.btn_stop_cateye)
+        catEyeStatus = view.findViewById(R.id.cateye_status)
+        catEyeStatistics = view.findViewById(R.id.cateye_statistics)
+        catEyeLatestHex = view.findViewById(R.id.cateye_latest_hex)
+        catEyeEegStatistics = view.findViewById(R.id.cateye_eeg_statistics)
 
         // 同步当前通道状态到 UI（显式处理所有通道，确保默认1通道）
         when (mainActivity.tvnsController.channel) {
@@ -81,6 +95,9 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         btnBluetoothScan.setOnClickListener { mainActivity.checkAndRequestPermissions() }
         btnConnectECG.setOnClickListener { mainActivity.connectECGDevice() }
         btnConnectVNS.setOnClickListener { mainActivity.connectVNSDevice() }
+        btnConnectCatEye.setOnClickListener { mainActivity.connectCatEyeDevice() }
+        btnStartCatEye.setOnClickListener { mainActivity.ctrlCatEyeCollect(true) }
+        btnStopCatEye.setOnClickListener { mainActivity.ctrlCatEyeCollect(false) }
 
         channelChipGroup.setOnCheckedChangeListener { _, checkedId ->
             val newChannel = when (checkedId) {
@@ -133,6 +150,14 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         viewModel.wristbandLatestHex.observe(viewLifecycleOwner) { wristbandLatestHex.text = it }
         viewModel.wristbandEcgStatistics.observe(viewLifecycleOwner) { wristbandEcgStatistics.text = it }
         viewModel.wristbandRecordingStatus.observe(viewLifecycleOwner) { wristbandRecordingStatus.text = it }
+        viewModel.catEyeReady.observe(viewLifecycleOwner) { ready ->
+            btnStartCatEye.isEnabled = ready == true
+            btnStopCatEye.isEnabled = ready == true
+        }
+        viewModel.catEyeStatus.observe(viewLifecycleOwner) { catEyeStatus.text = it }
+        viewModel.catEyeStatistics.observe(viewLifecycleOwner) { catEyeStatistics.text = it }
+        viewModel.catEyeLatestHex.observe(viewLifecycleOwner) { catEyeLatestHex.text = it }
+        viewModel.catEyeEegStatistics.observe(viewLifecycleOwner) { catEyeEegStatistics.text = it }
 
         // Device 2 状态
         viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->

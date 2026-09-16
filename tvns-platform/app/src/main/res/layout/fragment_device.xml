@@ -13,7 +13,7 @@
         android:id="@+id/device1_layout"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        app:layout_constraintHeight_percent="0.3"
+        app:layout_constraintHeight_percent="0.43"
         android:layout_marginTop="16dp"
         app:cardBackgroundColor="@color/device_card_ecg_background"
         app:cardCornerRadius="12dp"
@@ -170,6 +170,67 @@
                     android:text="尚未创建采集文件"
                     android:textSize="10sp" />
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="猫眼 EEG（单设备联调）"
+                    android:textStyle="bold"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_connect_cateye"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:padding="0dp"
+                        android:text="连接"
+                        android:textSize="11sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_start_cateye"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:enabled="false"
+                        android:padding="0dp"
+                        android:text="开始"
+                        android:textSize="11sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_stop_cateye"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:enabled="false"
+                        android:padding="0dp"
+                        android:text="停止"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <TextView android:id="@+id/cateye_status"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="猫眼未连接" android:textSize="10sp" />
+                <TextView android:id="@+id/cateye_statistics"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="EEG 接收 0 包 / 0 字节" android:textSize="10sp" />
+                <TextView android:id="@+id/cateye_latest_hex"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:maxLines="1" android:ellipsize="end"
+                    android:text="暂无猫眼数据" android:textSize="9sp" />
+                <TextView android:id="@+id/cateye_eeg_statistics"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:maxLines="1" android:ellipsize="end"
+                    android:text="EEG 等待数据帧" android:textSize="9sp" />
+
             </LinearLayout>
 
         </LinearLayout>
@@ -196,7 +257,7 @@
         app:cardCornerRadius="12dp"
         app:cardElevation="2dp"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHeight_percent="0.35"
+        app:layout_constraintHeight_percent="0.27"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/divider">
 
