@@ -1,448 +1,140 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout
-    xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:paddingHorizontal="16dp"
-    android:paddingVertical="24dp"
-    tools:context=".ui.fragments.DeviceFragment">
+    android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="12dp">
 
-    <androidx.cardview.widget.CardView
-        android:id="@+id/device1_layout"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:layout_constraintHeight_percent="0.43"
-        android:layout_marginTop="16dp"
-        app:cardBackgroundColor="@color/device_card_ecg_background"
-        app:cardCornerRadius="12dp"
-        app:cardElevation="2dp"
-        app:layout_constraintBottom_toTopOf="@id/divider"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.0">
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="horizontal"
-            android:padding="16dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="0.8"
-                android:orientation="vertical"
-                android:gravity="center_vertical"
-                android:paddingRight="4dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="腕带采集设备"
-                    android:textAppearance="@style/TextAppearance.MaterialComponents.Headline5"
-                    android:textColor="@color/md_theme_onSurface" />
-
-                <TextView
-                    android:id="@+id/device1_state"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_status_tag_offline"
-                    android:elevation="2dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
-                    android:text="设备离线"
-                    android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-                    android:textColor="@color/white"
-                    android:translationZ="2dp" />
-
-                <TextView
-                    android:id="@+id/device1_connected_text"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:background="@drawable/bg_status_tag_offline"
-                    android:elevation="2dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
-                    android:text="未连接"
-                    android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-                    android:textColor="@color/white" />
-
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.2"
-                android:layout_gravity="center_vertical"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_connect_device1"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
-                    android:text="连接设备"
-                    android:textSize="14sp"
-                    android:textColor="@color/dark_purple"
-                    app:strokeColor="@color/md_theme_primary"
-                    app:strokeWidth="2dp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_collect_device1"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="4dp"
-                        android:paddingHorizontal="0dp"
-                        android:text="开始采集"
-                        android:textColor="@color/dark_purple"
-                        android:textSize="13sp"
-                        app:strokeWidth="2dp"
-                        app:strokeColor="@color/md_theme_primary" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_stop_collect_device1"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginStart="4dp"
-                        android:paddingHorizontal="0dp"
-                        android:text="停止采集"
-                        android:textColor="@color/design_default_color_error"
-                        android:textSize="13sp"
-                        app:strokeWidth="2dp"
-                        app:strokeColor="@color/design_default_color_error" />
+        <com.google.android.material.card.MaterialCardView android:id="@+id/device1_layout"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp" app:cardBackgroundColor="@color/device_card_ecg_background"
+            app:cardCornerRadius="12dp" app:cardElevation="2dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="14dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="center_vertical" android:orientation="horizontal">
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                        android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                            android:text="腕带 ECG 采集设备" android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
+                        <TextView android:id="@+id/device1_state" android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
+                            android:paddingVertical="4dp" android:text="设备离线" android:textColor="@color/white" />
+                        <TextView android:id="@+id/device1_connected_text" android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
+                            android:paddingVertical="4dp" android:text="未连接" android:textColor="@color/white" />
+                    </LinearLayout>
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                        android:layout_weight="1.4" android:orientation="vertical">
+                        <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_device1"
+                            style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent"
+                            android:layout_height="wrap_content" android:text="连接腕带" />
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+                            <com.google.android.material.button.MaterialButton android:id="@+id/btn_collect_device1"
+                                style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
+                                android:layout_height="wrap_content" android:layout_marginEnd="3dp" android:layout_weight="1"
+                                android:paddingHorizontal="0dp" android:text="开始采集" android:textSize="12sp" />
+                            <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop_collect_device1"
+                                style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
+                                android:layout_height="wrap_content" android:layout_marginStart="3dp" android:layout_weight="1"
+                                android:paddingHorizontal="0dp" android:text="停止采集" android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
                 </LinearLayout>
+                <TextView android:id="@+id/wristband_status" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="未连接" android:textSize="12sp" />
+                <TextView android:id="@+id/wristband_statistics" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="接收 0 包 / 0 字节" android:textSize="11sp" />
+                <TextView android:id="@+id/wristband_latest_hex" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1"
+                    android:text="暂无数据" android:textSize="10sp" />
+                <TextView android:id="@+id/wristband_ecg_statistics" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="ECG 等待数据帧" android:textSize="10sp" />
+                <TextView android:id="@+id/wristband_recording_status" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:ellipsize="middle" android:maxLines="1"
+                    android:text="尚未创建采集文件" android:textSize="10sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
-                <TextView
-                    android:id="@+id/wristband_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="未连接"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/wristband_statistics"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="接收 0 包 / 0 字节"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/wristband_latest_hex"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:text="暂无数据"
-                    android:textSize="10sp" />
-
-                <TextView
-                    android:id="@+id/wristband_ecg_statistics"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:text="ECG 等待数据帧"
-                    android:textSize="10sp" />
-
-                <TextView
-                    android:id="@+id/wristband_recording_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="middle"
-                    android:maxLines="2"
-                    android:text="尚未创建采集文件"
-                    android:textSize="10sp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="猫眼 EEG（单设备联调）"
-                    android:textStyle="bold"
-                    android:textSize="12sp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_connect_cateye"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_weight="1"
-                        android:padding="0dp"
-                        android:text="连接"
-                        android:textSize="11sp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_start_cateye"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_weight="1"
-                        android:enabled="false"
-                        android:padding="0dp"
-                        android:text="开始"
-                        android:textSize="11sp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_stop_cateye"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_weight="1"
-                        android:enabled="false"
-                        android:padding="0dp"
-                        android:text="停止"
-                        android:textSize="11sp" />
+        <com.google.android.material.card.MaterialCardView android:id="@+id/cateye_layout"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp" app:cardBackgroundColor="#F2F7FF"
+            app:cardCornerRadius="12dp" app:cardElevation="2dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="14dp">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="猫眼 EEG 采集设备" android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_cateye"
+                        style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
+                        android:layout_height="wrap_content" android:layout_weight="1" android:text="连接猫眼" android:textSize="12sp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_start_cateye"
+                        style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
+                        android:layout_height="wrap_content" android:layout_marginHorizontal="4dp"
+                        android:layout_weight="1" android:enabled="false" android:text="开始EEG" android:textSize="12sp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop_cateye"
+                        style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
+                        android:layout_height="wrap_content" android:layout_weight="1" android:enabled="false"
+                        android:text="停止EEG" android:textSize="12sp" />
                 </LinearLayout>
-
-                <TextView android:id="@+id/cateye_status"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="猫眼未连接" android:textSize="10sp" />
-                <TextView android:id="@+id/cateye_statistics"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="EEG 接收 0 包 / 0 字节" android:textSize="10sp" />
-                <TextView android:id="@+id/cateye_latest_hex"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:maxLines="1" android:ellipsize="end"
-                    android:text="暂无猫眼数据" android:textSize="9sp" />
-                <TextView android:id="@+id/cateye_eeg_statistics"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:maxLines="1" android:ellipsize="end"
-                    android:text="EEG 等待数据帧" android:textSize="9sp" />
-
+                <TextView android:id="@+id/cateye_status" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="猫眼未连接" android:textSize="12sp" />
+                <TextView android:id="@+id/cateye_statistics" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="EEG 接收 0 包 / 0 字节" android:textSize="11sp" />
+                <TextView android:id="@+id/cateye_latest_hex" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1"
+                    android:text="暂无猫眼数据" android:textSize="10sp" />
+                <TextView android:id="@+id/cateye_eeg_statistics" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1"
+                    android:text="EEG 等待数据帧" android:textSize="10sp" />
             </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
-        </LinearLayout>
-
-    </androidx.cardview.widget.CardView>
-
-    <View
-        android:id="@+id/divider"
-        android:layout_width="0dp"
-        android:layout_height="1dp"
-        android:layout_marginVertical="20dp"
-        android:background="?android:attr/listDivider"
-        app:layout_constraintBottom_toTopOf="@id/device2_layout"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/device1_layout" />
-
-    <androidx.cardview.widget.CardView
-        android:id="@+id/device2_layout"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        app:cardBackgroundColor="@color/device_card_tvns_background"
-        app:cardCornerRadius="12dp"
-        app:cardElevation="2dp"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHeight_percent="0.27"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/divider">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="horizontal"
-            android:padding="16dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:orientation="vertical"
-                android:gravity="center_vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="刺激设备"
-                    android:textAppearance="@style/TextAppearance.MaterialComponents.Headline5"
-                    android:textColor="@color/md_theme_onSurface" />
-
-                <TextView
-                    android:id="@+id/device2_state"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_status_tag_offline"
-                    android:elevation="2dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
-                    android:text="设备离线"
-                    android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-                    android:textColor="@color/white"
-                    android:translationZ="2dp" />
-
-                <TextView
-                    android:id="@+id/device2_connected_text"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_status_tag_offline"
-                    android:elevation="2dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
-                    android:text="未连接"
-                    android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
-                    android:textColor="@color/white" />
-
+        <com.google.android.material.card.MaterialCardView android:id="@+id/device2_layout"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            app:cardBackgroundColor="@color/device_card_tvns_background"
+            app:cardCornerRadius="12dp" app:cardElevation="2dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal" android:padding="14dp">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="tVNS 刺激设备（SPP）" android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
+                    <TextView android:id="@+id/device2_state" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
+                        android:paddingVertical="4dp" android:text="设备离线" android:textColor="@color/white" />
+                    <TextView android:id="@+id/device2_connected_text" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
+                        android:paddingVertical="4dp" android:text="未连接" android:textColor="@color/white" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:gravity="center" android:orientation="vertical">
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_device2"
+                        style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="140dp"
+                        android:layout_height="wrap_content" android:text="连接刺激器" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="输出通道" android:textSize="13sp" />
+                    <com.google.android.material.chip.ChipGroup android:id="@+id/channel_chip_group"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        app:selectionRequired="true" app:singleSelection="true">
+                        <com.google.android.material.chip.Chip android:id="@+id/chip_channel_1"
+                            style="@style/Widget.MaterialComponents.Chip.Choice" android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" android:checked="true" android:text="CH1" />
+                        <com.google.android.material.chip.Chip android:id="@+id/chip_channel_2"
+                            style="@style/Widget.MaterialComponents.Chip.Choice" android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" android:text="CH2" />
+                        <com.google.android.material.chip.Chip android:id="@+id/chip_channel_3"
+                            style="@style/Widget.MaterialComponents.Chip.Choice" android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" android:text="CH3" />
+                    </com.google.android.material.chip.ChipGroup>
+                </LinearLayout>
             </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center_vertical"
-                android:orientation="vertical">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_connect_device2"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="140dp"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_horizontal"
-                    android:text="连接设备"
-                    android:textSize="14sp"
-                    android:textColor="@color/dark_purple"
-                    app:strokeColor="@color/md_theme_primary"
-                    app:strokeWidth="2dp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:layout_gravity="center_horizontal"
-                    android:text="输出通道"
-                    android:textColor="@color/md_theme_onSurface"
-                    android:textSize="14sp" />
-
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/channel_chip_group"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:layout_gravity="center_horizontal"
-                    app:singleSelection="true"
-                    app:selectionRequired="true">
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chip_channel_1"
-                        style="@style/Widget.MaterialComponents.Chip.Choice"
-                        android:layout_width="wrap_content"
-                        android:layout_height="50dp"
-                        android:checked="true"
-                        android:text="CH1"
-                        android:textColor="@color/selector_chip_text"
-                        android:textSize="16sp"
-                        app:chipBackgroundColor="@color/selector_chip_bg"
-                        app:chipMinHeight="40dp"
-                        app:chipStrokeColor="#C4B5FD"
-                        app:chipStrokeWidth="1dp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chip_channel_2"
-                        style="@style/Widget.MaterialComponents.Chip.Choice"
-                        android:layout_width="wrap_content"
-                        android:layout_height="50dp"
-                        android:text="CH2"
-                        android:textColor="@color/selector_chip_text"
-                        android:textSize="16sp"
-                        app:chipBackgroundColor="@color/selector_chip_bg"
-                        app:chipMinHeight="40dp"
-                        app:chipStrokeColor="#C4B5FD"
-                        app:chipStrokeWidth="1dp" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chip_channel_3"
-                        style="@style/Widget.MaterialComponents.Chip.Choice"
-                        android:layout_width="wrap_content"
-                        android:layout_height="50dp"
-                        android:text="CH3"
-                        android:textColor="@color/selector_chip_text"
-                        android:textSize="16sp"
-                        app:chipBackgroundColor="@color/selector_chip_bg"
-                        app:chipMinHeight="40dp"
-                        app:chipStrokeColor="#C4B5FD"
-                        app:chipStrokeWidth="1dp" />
-                </com.google.android.material.chip.ChipGroup>
-
-            </LinearLayout>
-
-        </LinearLayout>
-
-    </androidx.cardview.widget.CardView>
-
-
-    <com.google.android.material.button.MaterialButton
-        android:backgroundTint="@color/white"
-        android:id="@+id/bluetooth_scan"
-        style="@style/Widget.Material3.Button.ElevatedButton"
-        android:layout_width="0dp"
-        app:layout_constraintWidth_percent="0.35"
-        android:layout_height="75dp"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="24dp"
-        android:text="刺激器扫描（SPP）"
-        android:textColor="?attr/colorOnSurface"
-        android:textSize="16sp"
-        android:textStyle="bold"
-        app:cornerRadius="32dp"
-        app:elevation="6dp"
-        app:icon="@drawable/ic_bluetooth"
-        app:iconGravity="textStart"
-        app:iconPadding="6dp"
-        app:iconTint="?attr/colorOnSurface"
-        app:layout_constraintBottom_toTopOf="@id/btn_return"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:strokeColor="@color/dark_purple"
-        app:strokeWidth="2dp" />
-
-    <com.google.android.material.button.MaterialButton
-        android:backgroundTint="@color/white"
-        android:id="@+id/btn_return"
-        android:visibility="gone"
-        style="@style/Widget.Material3.Button.ElevatedButton"
-        android:layout_width="0dp"
-        app:layout_constraintWidth_percent="0.35"
-        android:layout_height="75dp"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="24dp"
-        android:text="返回"
-        android:textColor="?attr/colorOnSurface"
-        android:textSize="21sp"
-        android:textStyle="bold"
-        app:cornerRadius="32dp"
-        app:elevation="6dp"
-        app:iconGravity="textStart"
-        app:iconPadding="6dp"
-        app:iconTint="?attr/colorOnSurface"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:strokeColor="@color/dark_purple"
-        app:strokeWidth="2dp" />
-
-</androidx.constraintlayout.widget.ConstraintLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

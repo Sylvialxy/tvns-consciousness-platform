@@ -106,7 +106,7 @@ public class BluetoothClient {
 
                 // UI 线程回调
                 mainHandler.post(() -> {
-                    Toast.makeText(context, "连接成功", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(context, "刺激器连接成功", Toast.LENGTH_SHORT).show();
                     if (listener != null)
                         listener.onConnected(true);
                 });
@@ -115,7 +115,7 @@ public class BluetoothClient {
                 Log.e(TAG, "连接失败", e);
                 close();
                 mainHandler.post(() -> {
-                    Toast.makeText(context, "连接失败", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(context, "刺激器连接失败", Toast.LENGTH_SHORT).show();
                     if (listener != null)
                         listener.onConnected(false);
                 });

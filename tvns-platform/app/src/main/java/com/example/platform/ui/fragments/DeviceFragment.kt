@@ -27,7 +27,6 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     }
 
     // 视图控件声明
-    private lateinit var btnBluetoothScan: MaterialButton
     private lateinit var btnConnectECG: MaterialButton
     private lateinit var btnConnectVNS: MaterialButton
     private lateinit var btnCollect: MaterialButton
@@ -59,7 +58,6 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
     private fun initView(view: View) {
         // 使用 apply 块或者直接赋值均可，这里保持简单清晰
-        btnBluetoothScan = view.findViewById(R.id.bluetooth_scan)
         btnConnectECG = view.findViewById(R.id.btn_connect_device1)
         btnConnectVNS = view.findViewById(R.id.btn_connect_device2)
         btnCollect = view.findViewById(R.id.btn_collect_device1)
@@ -92,7 +90,6 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
     private fun initEvent() {
         // Lambda 表达式简化点击事件
-        btnBluetoothScan.setOnClickListener { mainActivity.connectVNSDevice() }
         btnConnectECG.setOnClickListener { mainActivity.connectECGDevice() }
         btnConnectVNS.setOnClickListener { mainActivity.connectVNSDevice() }
         btnConnectCatEye.setOnClickListener { mainActivity.connectCatEyeDevice() }
@@ -108,11 +105,6 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
             }
             mainActivity.tvnsController.channel = newChannel
             Log.i(TAG, "刺激通道切换: 0x${String.format("%02X", newChannel)}")
-        }
-
-        // 局部变量直接查找，不需要提升为成员变量
-        requireView().findViewById<View>(R.id.btn_return).setOnClickListener {
-            parentFragmentManager.popBackStack()
         }
 
         // 4. 简化 Boolean 判断：Kotlin 中 Nullable Boolean 直接 == true 即可，无需 Boolean.TRUE.equals
