@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     private var currentMode = AppMode.IDLE
     private var wristbandPermissionRequestPending = false
     private var catEyePermissionRequestPending = false
+    private var stimulationPermissionRequestPending = false
 
     // 声明 Controller
     lateinit var tvnsController: TvnsController
@@ -255,11 +256,18 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     fun connectVNSDevice() {
-        // scan devices and match device name.
-        vnsDevice?.let {
-            // 实现连接逻辑
-            // 扫描-点击-连接
+        val requiredPermissions = arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+        if (requiredPermissions.any {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }) {
+            stimulationPermissionRequestPending = true
+            ActivityCompat.requestPermissions(this, requiredPermissions, REQUEST_CODE_PERMISSIONS)
+            return
         }
+        bluetoothClient.searchDevice(this)
     }
 
     // --- 采集与传输控制 ---
@@ -364,10 +372,14 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                 } else if (catEyePermissionRequestPending) {
                     catEyePermissionRequestPending = false
                     connectCatEyeDevice()
+                } else if (stimulationPermissionRequestPending) {
+                    stimulationPermissionRequestPending = false
+                    connectVNSDevice()
                 } else onAllPermissionsGranted()
             } else {
                 wristbandPermissionRequestPending = false
                 catEyePermissionRequestPending = false
+                stimulationPermissionRequestPending = false
                 onPermissionsDenied()
             }
         }

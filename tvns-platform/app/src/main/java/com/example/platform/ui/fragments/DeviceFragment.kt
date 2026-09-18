@@ -92,7 +92,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
     private fun initEvent() {
         // Lambda 表达式简化点击事件
-        btnBluetoothScan.setOnClickListener { mainActivity.checkAndRequestPermissions() }
+        btnBluetoothScan.setOnClickListener { mainActivity.connectVNSDevice() }
         btnConnectECG.setOnClickListener { mainActivity.connectECGDevice() }
         btnConnectVNS.setOnClickListener { mainActivity.connectVNSDevice() }
         btnConnectCatEye.setOnClickListener { mainActivity.connectCatEyeDevice() }

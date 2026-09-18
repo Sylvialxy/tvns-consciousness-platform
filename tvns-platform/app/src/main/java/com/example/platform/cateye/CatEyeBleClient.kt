@@ -13,6 +13,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -127,11 +128,13 @@ class CatEyeBleClient(
         writeCharacteristic = null
         resetStatistics()
         callback.onCatEyeStateChanged("正在连接 ${device.name ?: device.address}", false)
+        Log.i(TAG, "connectGatt: name=${device.name}, address=${device.address}")
         gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            Log.i(TAG, "connection state: status=$status, newState=$newState, address=${gatt.device.address}")
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 callback.onCatEyeError("猫眼连接失败：GATT $status")
                 callback.onCatEyeStateChanged("连接失败", false)
@@ -156,11 +159,13 @@ class CatEyeBleClient(
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            Log.i(TAG, "MTU changed: mtu=$mtu, status=$status")
             callback.onCatEyeStateChanged("MTU $mtu，正在发现服务", false)
             if (!gatt.discoverServices()) callback.onCatEyeError("无法启动猫眼服务发现")
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            Log.i(TAG, "services discovered: status=$status, count=${gatt.services.size}")
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 callback.onCatEyeError("猫眼服务发现失败：$status")
                 return
@@ -192,6 +197,7 @@ class CatEyeBleClient(
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            Log.i(TAG, "descriptor write: uuid=${descriptor.uuid}, status=$status")
             if (descriptor.uuid != CatEyeProtocol.CCCD_UUID) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 serviceReady = true
@@ -297,6 +303,7 @@ class CatEyeBleClient(
     }
 
     companion object {
+        private const val TAG = "CatEyeBleClient"
         private const val SCAN_DURATION_MS = 10_000L
         private const val START_AFTER_STOP_DELAY_MS = 150L
         private const val REQUESTED_MTU = 247
