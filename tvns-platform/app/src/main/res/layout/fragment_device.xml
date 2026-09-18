@@ -30,17 +30,20 @@
                         android:layout_weight="1.4" android:orientation="vertical">
                         <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_device1"
                             style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent"
-                            android:layout_height="wrap_content" android:text="连接腕带" />
+                            android:layout_height="wrap_content" android:text="连接腕带"
+                            android:textColor="@color/dark_purple" app:strokeColor="@color/md_theme_primary" />
                         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                             android:orientation="horizontal">
                             <com.google.android.material.button.MaterialButton android:id="@+id/btn_collect_device1"
                                 style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
                                 android:layout_height="wrap_content" android:layout_marginEnd="3dp" android:layout_weight="1"
-                                android:paddingHorizontal="0dp" android:text="开始采集" android:textSize="12sp" />
+                                android:paddingHorizontal="0dp" android:text="开始采集" android:textSize="12sp"
+                                android:textColor="@color/dark_purple" app:strokeColor="@color/md_theme_primary" />
                             <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop_collect_device1"
                                 style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
                                 android:layout_height="wrap_content" android:layout_marginStart="3dp" android:layout_weight="1"
-                                android:paddingHorizontal="0dp" android:text="停止采集" android:textSize="12sp" />
+                                android:paddingHorizontal="0dp" android:text="停止采集" android:textSize="12sp"
+                                android:textColor="@color/design_default_color_error" app:strokeColor="@color/design_default_color_error" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
@@ -66,31 +69,41 @@
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:padding="14dp">
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="猫眼 EEG 采集设备" android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
+                    android:text="猫眼 EEG 采集设备" android:textSize="17sp" android:textStyle="bold" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_cateye"
+                    style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent"
+                    android:layout_height="48dp" android:layout_marginTop="8dp" android:text="连接猫眼"
+                    android:textColor="@color/dark_purple" android:textSize="13sp"
+                    app:strokeColor="@color/md_theme_primary" app:strokeWidth="1dp" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp" android:orientation="horizontal">
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_cateye"
-                        style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
-                        android:layout_height="wrap_content" android:layout_weight="1" android:text="连接猫眼" android:textSize="12sp" />
+                    android:layout_marginTop="4dp" android:orientation="horizontal">
                     <com.google.android.material.button.MaterialButton android:id="@+id/btn_start_cateye"
                         style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
-                        android:layout_height="wrap_content" android:layout_marginHorizontal="4dp"
-                        android:layout_weight="1" android:enabled="false" android:text="开始EEG" android:textSize="12sp" />
+                        android:layout_height="48dp" android:layout_marginEnd="4dp"
+                        android:layout_weight="1" android:enabled="false" android:text="开始 EEG" android:textSize="13sp"
+                        android:textColor="@color/dark_purple" app:strokeColor="@color/md_theme_primary" />
                     <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop_cateye"
                         style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp"
-                        android:layout_height="wrap_content" android:layout_weight="1" android:enabled="false"
-                        android:text="停止EEG" android:textSize="12sp" />
+                        android:layout_height="48dp" android:layout_marginStart="4dp"
+                        android:layout_weight="1" android:enabled="false"
+                        android:text="停止 EEG" android:textSize="13sp"
+                        android:textColor="@color/design_default_color_error" app:strokeColor="@color/design_default_color_error" />
                 </LinearLayout>
-                <TextView android:id="@+id/cateye_status" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:text="猫眼未连接" android:textSize="12sp" />
-                <TextView android:id="@+id/cateye_statistics" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:text="EEG 接收 0 包 / 0 字节" android:textSize="11sp" />
-                <TextView android:id="@+id/cateye_latest_hex" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1"
-                    android:text="暂无猫眼数据" android:textSize="10sp" />
-                <TextView android:id="@+id/cateye_eeg_statistics" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1"
-                    android:text="EEG 等待数据帧" android:textSize="10sp" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" android:background="@drawable/bg_device_diagnostics"
+                    android:orientation="vertical" android:padding="10dp">
+                    <TextView android:id="@+id/cateye_status" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:text="猫眼未连接" android:textSize="12sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/cateye_statistics" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:layout_marginTop="3dp"
+                        android:text="EEG 接收 0 包 / 0 字节" android:textSize="12sp" />
+                    <TextView android:id="@+id/cateye_eeg_statistics" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:layout_marginTop="2dp"
+                        android:ellipsize="end" android:maxLines="1" android:text="EEG 等待数据帧" android:textSize="11sp" />
+                    <TextView android:id="@+id/cateye_latest_hex" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:layout_marginTop="2dp"
+                        android:ellipsize="end" android:maxLines="2" android:text="暂无猫眼数据" android:textSize="10sp" />
+                </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -117,7 +130,8 @@
                     android:gravity="center" android:orientation="vertical">
                     <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_device2"
                         style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="140dp"
-                        android:layout_height="wrap_content" android:text="连接刺激器" />
+                        android:layout_height="wrap_content" android:text="连接刺激器"
+                        android:textColor="@color/dark_purple" app:strokeColor="@color/md_theme_primary" />
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="输出通道" android:textSize="13sp" />
                     <com.google.android.material.chip.ChipGroup android:id="@+id/channel_chip_group"

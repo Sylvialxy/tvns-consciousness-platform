@@ -320,8 +320,12 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
             if (catEyeClient.startCollection()) {
                 Toast.makeText(this, "猫眼 EEG 启动命令已提交", Toast.LENGTH_SHORT).show()
             }
-        } else if (catEyeClient.stopCollection()) {
-            Toast.makeText(this, "猫眼 EEG 停止命令已提交", Toast.LENGTH_SHORT).show()
+        } else {
+            val submitted = catEyeClient.stopCollection()
+            deviceViewModel.resetCatEyeCollectionStatistics()
+            if (submitted) {
+                Toast.makeText(this, "猫眼 EEG 已停止，统计已清零", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
