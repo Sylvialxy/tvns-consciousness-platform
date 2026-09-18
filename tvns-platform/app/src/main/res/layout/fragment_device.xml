@@ -8,7 +8,8 @@
         <com.google.android.material.card.MaterialCardView android:id="@+id/device1_layout"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginBottom="12dp" app:cardBackgroundColor="@color/device_card_ecg_background"
-            app:cardCornerRadius="12dp" app:cardElevation="2dp">
+            app:cardCornerRadius="12dp" app:cardElevation="2dp"
+            app:strokeColor="#CDD5DF" app:strokeWidth="1dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:padding="14dp">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -16,7 +17,8 @@
                     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
                         android:layout_weight="1" android:orientation="vertical">
                         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                            android:text="腕带 ECG 采集设备" android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
+                            android:text="腕带 ECG 采集设备" android:textColor="@color/text_primary"
+                            android:textSize="17sp" android:textStyle="bold" />
                         <TextView android:id="@+id/device1_state" android:layout_width="wrap_content"
                             android:layout_height="wrap_content" android:layout_marginTop="8dp"
                             android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
@@ -65,11 +67,13 @@
         <com.google.android.material.card.MaterialCardView android:id="@+id/cateye_layout"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginBottom="12dp" app:cardBackgroundColor="#F2F7FF"
-            app:cardCornerRadius="12dp" app:cardElevation="2dp">
+            app:cardCornerRadius="12dp" app:cardElevation="2dp"
+            app:strokeColor="#AFC6E3" app:strokeWidth="1dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:padding="14dp">
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="猫眼 EEG 采集设备" android:textSize="17sp" android:textStyle="bold" />
+                    android:text="猫眼 EEG 采集设备" android:textColor="@color/text_primary"
+                    android:textSize="17sp" android:textStyle="bold" />
                 <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_cateye"
                     style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent"
                     android:layout_height="48dp" android:layout_marginTop="8dp" android:text="连接猫眼"
@@ -110,13 +114,15 @@
         <com.google.android.material.card.MaterialCardView android:id="@+id/device2_layout"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             app:cardBackgroundColor="@color/device_card_tvns_background"
-            app:cardCornerRadius="12dp" app:cardElevation="2dp">
+            app:cardCornerRadius="12dp" app:cardElevation="2dp"
+            app:strokeColor="#D8D0C4" app:strokeWidth="1dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:gravity="center_vertical" android:orientation="horizontal" android:padding="14dp">
                 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:orientation="vertical">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="tVNS 刺激设备（SPP）" android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
+                        android:text="tVNS 刺激设备（SPP）" android:textColor="@color/text_primary"
+                        android:textSize="17sp" android:textStyle="bold" />
                     <TextView android:id="@+id/device2_state" android:layout_width="wrap_content"
                         android:layout_height="wrap_content" android:layout_marginTop="8dp"
                         android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"

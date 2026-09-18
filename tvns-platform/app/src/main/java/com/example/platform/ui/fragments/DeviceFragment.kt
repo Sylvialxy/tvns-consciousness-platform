@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels // 需要 fragment-ktx 依赖
+import androidx.core.content.ContextCompat
 import com.example.platform.R
 import com.example.platform.controller.MainActivity
 import com.example.platform.viewmodel.DeviceViewModel
@@ -127,12 +128,11 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private fun observeViewModel() {
         // Device 1 状态
         viewModel.device1Online.observe(viewLifecycleOwner) { isOnline ->
-                // 这里自动处理了空安全，如果 isOnline 是 null，elvis 表达式会处理或者 == true 为 false
-                device1State.text = if (isOnline == true) "设备在线" else "设备离线"
+                updateStatusTag(device1State, isOnline == true, "设备在线", "设备离线")
         }
 
         viewModel.device1Connected.observe(viewLifecycleOwner) { isConnected ->
-                device1Connected.text = if (isConnected == true) "已连接" else "未连接"
+                updateStatusTag(device1Connected, isConnected == true, "已连接", "未连接")
                 btnCollect.isEnabled = isConnected == true
                 btnStopCollect.isEnabled = isConnected == true
         }
@@ -145,6 +145,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         viewModel.catEyeReady.observe(viewLifecycleOwner) { ready ->
             btnStartCatEye.isEnabled = ready == true
             btnStopCatEye.isEnabled = ready == true
+            catEyeStatus.setTextColor(ContextCompat.getColor(
+                requireContext(),
+                if (ready == true) R.color.medical_green else R.color.text_primary
+            ))
         }
         viewModel.catEyeStatus.observe(viewLifecycleOwner) { catEyeStatus.text = it }
         viewModel.catEyeStatistics.observe(viewLifecycleOwner) { catEyeStatistics.text = it }
@@ -153,11 +157,17 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
         // Device 2 状态
         viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->
-                device2State.text = if (isOnline == true) "设备在线" else "设备离线"
+                updateStatusTag(device2State, isOnline == true, "设备在线", "设备离线")
         }
 
         viewModel.device2Connected.observe(viewLifecycleOwner) { isConnected ->
-                device2Connected.text = if (isConnected == true) "已连接" else "未连接"
+                updateStatusTag(device2Connected, isConnected == true, "已连接", "未连接")
         }
+    }
+
+    private fun updateStatusTag(view: TextView, active: Boolean, activeText: String, inactiveText: String) {
+        view.text = if (active) activeText else inactiveText
+        view.setBackgroundResource(if (active) R.drawable.bg_status_tag_online else R.drawable.bg_status_tag_offline)
+        view.setTextColor(ContextCompat.getColor(requireContext(), R.color.white))
     }
 }
