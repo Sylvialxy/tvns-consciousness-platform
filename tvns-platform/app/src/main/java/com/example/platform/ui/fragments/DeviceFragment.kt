@@ -4,6 +4,10 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.widget.TextView
+import android.widget.LinearLayout
+import android.graphics.Color
+import com.example.platform.cateye.CatEyeAcquisitionService
+import com.example.platform.cateye.CatEyeDeviceStatus
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels // 需要 fragment-ktx 依赖
 import androidx.core.content.ContextCompat
@@ -46,10 +50,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private lateinit var wristbandLatestHex: TextView
     private lateinit var wristbandEcgStatistics: TextView
     private lateinit var wristbandRecordingStatus: TextView
-    private lateinit var catEyeStatus: TextView
-    private lateinit var catEyeStatistics: TextView
-    private lateinit var catEyeLatestHex: TextView
-    private lateinit var catEyeEegStatistics: TextView
+    private lateinit var catEyeList: LinearLayout
+    private val catEyeRows = linkedMapOf<String, CatEyeRow>()
+    private data class CatEyeRow(val root: LinearLayout, val text: TextView,
+        val start: MaterialButton, val stop: MaterialButton)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -76,10 +80,8 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         btnConnectCatEye = view.findViewById(R.id.btn_connect_cateye)
         btnStartCatEye = view.findViewById(R.id.btn_start_cateye)
         btnStopCatEye = view.findViewById(R.id.btn_stop_cateye)
-        catEyeStatus = view.findViewById(R.id.cateye_status)
-        catEyeStatistics = view.findViewById(R.id.cateye_statistics)
-        catEyeLatestHex = view.findViewById(R.id.cateye_latest_hex)
-        catEyeEegStatistics = view.findViewById(R.id.cateye_eeg_statistics)
+        catEyeList = view.findViewById(R.id.cateye_device_list)
+        catEyeRows.clear()
 
         // 同步当前通道状态到 UI（显式处理所有通道，确保默认1通道）
         when (mainActivity.tvnsController.channel) {
@@ -142,18 +144,11 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         viewModel.wristbandLatestHex.observe(viewLifecycleOwner) { wristbandLatestHex.text = it }
         viewModel.wristbandEcgStatistics.observe(viewLifecycleOwner) { wristbandEcgStatistics.text = it }
         viewModel.wristbandRecordingStatus.observe(viewLifecycleOwner) { wristbandRecordingStatus.text = it }
-        viewModel.catEyeReady.observe(viewLifecycleOwner) { ready ->
-            btnStartCatEye.isEnabled = ready == true
-            btnStopCatEye.isEnabled = ready == true
-            catEyeStatus.setTextColor(ContextCompat.getColor(
-                requireContext(),
-                if (ready == true) R.color.medical_green else R.color.text_primary
-            ))
+        CatEyeAcquisitionService.devices.observe(viewLifecycleOwner) { devices ->
+            btnStartCatEye.isEnabled = devices.any { it.ready && !it.recording }
+            btnStopCatEye.isEnabled = devices.any { it.recording }
+            renderCatEyes(devices)
         }
-        viewModel.catEyeStatus.observe(viewLifecycleOwner) { catEyeStatus.text = it }
-        viewModel.catEyeStatistics.observe(viewLifecycleOwner) { catEyeStatistics.text = it }
-        viewModel.catEyeLatestHex.observe(viewLifecycleOwner) { catEyeLatestHex.text = it }
-        viewModel.catEyeEegStatistics.observe(viewLifecycleOwner) { catEyeEegStatistics.text = it }
 
         // Device 2 状态
         viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->
@@ -162,6 +157,48 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
         viewModel.device2Connected.observe(viewLifecycleOwner) { isConnected ->
                 updateStatusTag(device2Connected, isConnected == true, "已连接", "未连接")
+        }
+    }
+
+    private fun renderCatEyes(devices: List<CatEyeDeviceStatus>) {
+        val addresses = devices.map { it.address }.toSet()
+        catEyeRows.keys.toList().filter { it !in addresses }.forEach {
+            catEyeRows.remove(it)?.let { row -> catEyeList.removeView(row.root) }
+        }
+        devices.forEach { device ->
+            val row = catEyeRows.getOrPut(device.address) {
+                val box = LinearLayout(requireContext()).apply {
+                    orientation = LinearLayout.VERTICAL
+                    val pad = (12 * resources.displayMetrics.density).toInt()
+                    setPadding(pad, pad, pad, pad)
+                    setBackgroundResource(R.drawable.bg_device_diagnostics)
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad }
+                }
+                val text = TextView(requireContext()).apply { textSize = 13f; setTextColor(Color.rgb(38, 50, 56)) }
+                box.addView(text)
+                val actions = LinearLayout(requireContext())
+                fun button(label: String, action: String): MaterialButton {
+                    return MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                        this.text = label
+                        textSize = 12f
+                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                        setOnClickListener { CatEyeAcquisitionService.command(requireContext(), action, device.address) }
+                        actions.addView(this)
+                    }
+                }
+                val start = button("开始", CatEyeAcquisitionService.START)
+                val stop = button("停止", CatEyeAcquisitionService.STOP)
+                button("断开", CatEyeAcquisitionService.DISCONNECT)
+                box.addView(actions)
+                catEyeList.addView(box)
+                CatEyeRow(box, text, start, stop)
+            }
+            row.text.text = "${device.name} · ${device.address}\n${device.state}\n" +
+                "接收 ${device.packets} 包 · ${device.samples} 点 · 已落盘 ${device.savedSamples} 点\n" +
+                "校验异常 ${device.errors} · 重连 ${device.reconnects} 次 · 无数据 ${device.silenceSeconds} 秒" +
+                if (device.directory.isNotEmpty()) "\n记录：${device.directory.substringAfterLast('/')}" else ""
+            row.start.isEnabled = device.ready && !device.recording
+            row.stop.isEnabled = device.recording
         }
     }
 

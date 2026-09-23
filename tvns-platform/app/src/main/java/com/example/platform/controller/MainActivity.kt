@@ -34,6 +34,7 @@ import com.example.platform.wristband.WristbandCallback
 import com.example.platform.wristband.WristbandEcgFrame
 import com.example.platform.wristband.WristbandSessionRecorder
 import com.example.platform.wristband.WristbandCsvExporter
+import com.example.platform.cateye.CatEyeAcquisitionService
 import com.example.platform.cateye.CatEyeBleClient
 import com.example.platform.cateye.CatEyeCallback
 import com.example.platform.cateye.CatEyeEegFrame
@@ -124,7 +125,10 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         wristbandClient = WristbandBleClient(this, this)
         wristbandRecorder = WristbandSessionRecorder(this)
         wristbandCsvExporter = WristbandCsvExporter(this)
-        catEyeClient = CatEyeBleClient(this, this)
+        // This client only scans. Connected clients belong to the foreground service.
+        catEyeClient = CatEyeBleClient(this, this) { device ->
+            CatEyeAcquisitionService.command(this, CatEyeAcquisitionService.CONNECT, device.address)
+        }
 
         // 初始化 Controller
         // 将 ViewModel 的连接状态判断通过 Lambda 传进去
@@ -237,7 +241,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     fun connectCatEyeDevice() {
-        val requiredPermissions = arrayOf(
+        val requiredPermissions = mutableListOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_CONNECT
         )
@@ -245,8 +249,13 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                 ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
             }) {
             catEyePermissionRequestPending = true
-            ActivityCompat.requestPermissions(this, requiredPermissions, REQUEST_CODE_PERMISSIONS)
+            ActivityCompat.requestPermissions(this, requiredPermissions.toTypedArray(), REQUEST_CODE_PERMISSIONS)
             return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            // Notification denial does not prohibit BLE; request separately without blocking connection.
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4103)
         }
         if (!catEyeClient.isBluetoothEnabled()) {
             Toast.makeText(this, "请先打开蓝牙", Toast.LENGTH_SHORT).show()
@@ -315,18 +324,8 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     fun ctrlCatEyeCollect(turnOn: Boolean) {
-        if (turnOn) {
-            deviceViewModel.resetCatEyeCollectionStatistics()
-            if (catEyeClient.startCollection()) {
-                Toast.makeText(this, "猫眼 EEG 启动命令已提交", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            val submitted = catEyeClient.stopCollection()
-            deviceViewModel.resetCatEyeCollectionStatistics()
-            if (submitted) {
-                Toast.makeText(this, "猫眼 EEG 已停止，统计已清零", Toast.LENGTH_SHORT).show()
-            }
-        }
+        CatEyeAcquisitionService.command(this,
+            if (turnOn) CatEyeAcquisitionService.START else CatEyeAcquisitionService.STOP)
     }
 
     fun ctrlECGTransfer(turnOn: Boolean) {

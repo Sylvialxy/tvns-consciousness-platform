@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 蓝牙权限-->
@@ -54,6 +57,8 @@
         android:name=".MyApplication"
         tools:ignore="UniquePermission">
 
+        <service android:name=".cateye.CatEyeAcquisitionService"
+            android:exported="false" android:foregroundServiceType="connectedDevice" />
         <activity
             android:name=".controller.SplashActivity"
             android:exported="true">
