@@ -6,6 +6,8 @@ import android.view.View
 import android.widget.TextView
 import android.widget.LinearLayout
 import android.graphics.Color
+import android.content.res.ColorStateList
+import com.google.android.material.chip.Chip
 import com.example.platform.cateye.CatEyeAcquisitionService
 import com.example.platform.cateye.CatEyeDeviceStatus
 import androidx.fragment.app.Fragment
@@ -82,6 +84,19 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         btnStopCatEye = view.findViewById(R.id.btn_stop_cateye)
         catEyeList = view.findViewById(R.id.cateye_device_list)
         catEyeRows.clear()
+
+        listOf(btnConnectECG, btnConnectVNS, btnConnectCatEye, btnCollect, btnStartCatEye)
+            .forEach { styleDeviceButton(it, "#2456A6") }
+        listOf(btnStopCollect, btnStopCatEye).forEach { styleDeviceButton(it, "#B3261E") }
+        val checkedStates = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        listOf(R.id.chip_channel_1, R.id.chip_channel_2, R.id.chip_channel_3).forEach { id ->
+            view.findViewById<Chip>(id).apply {
+                chipBackgroundColor = ColorStateList(checkedStates,
+                    intArrayOf(Color.parseColor("#2456A6"), Color.parseColor("#E5EAF1")))
+                setTextColor(ColorStateList(checkedStates,
+                    intArrayOf(Color.WHITE, Color.parseColor("#334155"))))
+            }
+        }
 
         // 同步当前通道状态到 UI（显式处理所有通道，确保默认1通道）
         when (mainActivity.tvnsController.channel) {
@@ -180,8 +195,18 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                 fun button(label: String, action: String): MaterialButton {
                     return MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                         this.text = label
-                        textSize = 12f
-                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                        textSize = 14f
+                        val density = resources.displayMetrics.density
+                        layoutParams = LinearLayout.LayoutParams(0, (48 * density).toInt(), 1f).apply {
+                            marginStart = (3 * density).toInt()
+                            marginEnd = (3 * density).toInt()
+                        }
+                        setPadding((4 * density).toInt(), paddingTop, (4 * density).toInt(), paddingBottom)
+                        styleDeviceButton(this, when (action) {
+                            CatEyeAcquisitionService.START -> "#2456A6"
+                            CatEyeAcquisitionService.STOP -> "#B3261E"
+                            else -> "#475569"
+                        })
                         setOnClickListener { CatEyeAcquisitionService.command(requireContext(), action, device.address) }
                         actions.addView(this)
                     }
@@ -199,6 +224,19 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                 if (device.directory.isNotEmpty()) "\n记录：${device.directory.substringAfterLast('/')}" else ""
             row.start.isEnabled = device.ready && !device.recording
             row.stop.isEnabled = device.recording
+        }
+    }
+
+    // Explicit enabled/disabled palettes avoid theme-dependent white text on white backgrounds.
+    private fun styleDeviceButton(button: MaterialButton, activeColor: String) {
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
+        val active = Color.parseColor(activeColor)
+        button.apply {
+            backgroundTintList = ColorStateList(states, intArrayOf(Color.parseColor("#E2E8F0"), active))
+            setTextColor(ColorStateList(states, intArrayOf(Color.parseColor("#526174"), Color.WHITE)))
+            strokeColor = ColorStateList(states, intArrayOf(Color.parseColor("#94A3B8"), active))
+            strokeWidth = resources.displayMetrics.density.toInt().coerceAtLeast(1)
+            rippleColor = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
         }
     }
 
