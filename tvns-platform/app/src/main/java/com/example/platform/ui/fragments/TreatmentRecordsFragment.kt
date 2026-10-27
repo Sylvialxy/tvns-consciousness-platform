@@ -122,7 +122,7 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
 
     private fun confirmDelete(directory: File) {
         MaterialAlertDialogBuilder(requireContext())
-            .setTitle("删除治疗记录")
+            .setTitle("删除采集记录")
             .setMessage("将删除 App 内保存的 ECG 和事件数据。下载目录中已经导出的副本不会被删除。")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除") { _, _ ->

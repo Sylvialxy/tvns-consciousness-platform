@@ -3,14 +3,14 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:padding="20dp">
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:text="治疗记录" android:textColor="#1E293B"
+        android:text="采集记录" android:textColor="#1E293B"
         android:textSize="24sp" android:textStyle="bold" />
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_marginTop="4dp" android:text="管理腕带 ECG 和采集事件文件"
         android:textColor="#64748B" android:textSize="14sp" />
     <TextView android:id="@+id/empty_text" android:layout_width="match_parent"
         android:layout_height="0dp" android:layout_weight="1" android:gravity="center"
-        android:text="暂无治疗记录" android:textColor="#94A3B8" android:textSize="16sp" />
+        android:text="暂无采集记录" android:textColor="#94A3B8" android:textSize="16sp" />
     <androidx.core.widget.NestedScrollView
         android:id="@+id/records_scroll" android:layout_width="match_parent"
         android:layout_height="0dp" android:layout_marginTop="14dp"

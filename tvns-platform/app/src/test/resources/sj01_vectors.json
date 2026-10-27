@@ -1,0 +1,626 @@
+{
+  "schema": "sj01-ble-codec-fixtures-v1",
+  "date": "2026-10-23",
+  "notice": "合成编解码向量，非设备抓包；含控制、删除和OTA示例，禁止作为自动设备测试脚本执行。",
+  "vectors": [
+    {
+      "name": "状态查询",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "10",
+      "data_hex": "",
+      "frame_hex": "55 BB 00 10 20",
+      "data_length": 0,
+      "frame_length": 5,
+      "expected": {
+        "response_data_length": 11
+      }
+    },
+    {
+      "name": "心跳请求或响应",
+      "channel": "business",
+      "direction": "双向",
+      "cmd": "55",
+      "data_hex": "",
+      "frame_hex": "55 BB 00 55 65",
+      "data_length": 0,
+      "frame_length": 5,
+      "expected": {}
+    },
+    {
+      "name": "电池周期1000ms",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "0D",
+      "data_hex": "03 E8",
+      "frame_hex": "55 BB 02 0D 03 E8 0A",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "interval_ms": 1000,
+        "business_ack": false
+      }
+    },
+    {
+      "name": "设置5档",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "11",
+      "data_hex": "05",
+      "frame_hex": "55 BB 01 11 05 27",
+      "data_length": 1,
+      "frame_length": 6,
+      "expected": {
+        "level": 5
+      }
+    },
+    {
+      "name": "启动mode1",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "12",
+      "data_hex": "01 01",
+      "frame_hex": "55 BB 02 12 01 01 26",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "enable": 1,
+        "mode_id": 1
+      }
+    },
+    {
+      "name": "停止mode1",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "12",
+      "data_hex": "00 01",
+      "frame_hex": "55 BB 02 12 00 01 25",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "enable": 0
+      }
+    },
+    {
+      "name": "暂停",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "16",
+      "data_hex": "01",
+      "frame_hex": "55 BB 01 16 01 28",
+      "data_length": 1,
+      "frame_length": 6,
+      "expected": {
+        "paused": 1
+      }
+    },
+    {
+      "name": "恢复",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "16",
+      "data_hex": "00",
+      "frame_hex": "55 BB 01 16 00 27",
+      "data_length": 1,
+      "frame_length": 6,
+      "expected": {
+        "paused": 0
+      }
+    },
+    {
+      "name": "模式摘要查询",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "34",
+      "data_hex": "",
+      "frame_hex": "55 BB 00 34 44",
+      "data_length": 0,
+      "frame_length": 5,
+      "expected": {}
+    },
+    {
+      "name": "读取mode1",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "35",
+      "data_hex": "01",
+      "frame_hex": "55 BB 01 35 01 47",
+      "data_length": 1,
+      "frame_length": 6,
+      "expected": {}
+    },
+    {
+      "name": "单模式摘要",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "34",
+      "data_hex": "01 01 00 00 1E",
+      "frame_hex": "55 BB 05 34 01 01 00 00 1E 69",
+      "data_length": 5,
+      "frame_length": 10,
+      "expected": {
+        "count": 1,
+        "id": 1,
+        "type": 0,
+        "flags": 0,
+        "dur_minutes": 30
+      }
+    },
+    {
+      "name": "采样查询",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "56",
+      "data_hex": "00",
+      "frame_hex": "55 BB 01 56 00 67",
+      "data_length": 1,
+      "frame_length": 6,
+      "expected": {}
+    },
+    {
+      "name": "打开滤波",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "56",
+      "data_hex": "01 01",
+      "frame_hex": "55 BB 02 56 01 01 6A",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {}
+    },
+    {
+      "name": "无样本且波形停止",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "56",
+      "data_hex": "02 01 00 00 00 00 00",
+      "frame_hex": "55 BB 07 56 02 01 00 00 00 00 00 70",
+      "data_length": 7,
+      "frame_length": 12,
+      "expected": {
+        "valid": false,
+        "filter_enabled": true,
+        "wave_state": 0
+      }
+    },
+    {
+      "name": "采样电压示例",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "56",
+      "data_hex": "00 01 01 04 D2 04 B0",
+      "frame_hex": "55 BB 07 56 00 01 01 04 D2 04 B0 F9",
+      "data_length": 7,
+      "frame_length": 12,
+      "expected": {
+        "raw_mv": 1234,
+        "filtered_mv": 1200,
+        "valid": true
+      }
+    },
+    {
+      "name": "电池未知",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "01",
+      "data_hex": "FF FF",
+      "frame_hex": "55 BB 02 01 FF FF 11",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "voltage_mv": null
+      }
+    },
+    {
+      "name": "电池4000mV",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "01",
+      "data_hex": "0F A0",
+      "frame_hex": "55 BB 02 01 0F A0 C2",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "voltage_mv": 4000
+      }
+    },
+    {
+      "name": "运行状态示例",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "10",
+      "data_hex": "01 01 05 07 26 07 26 50 FF FF 00",
+      "frame_hex": "55 BB 0B 10 01 01 05 07 26 07 26 50 FF FF 00 DA",
+      "data_length": 11,
+      "frame_length": 16,
+      "expected": {
+        "running": true,
+        "paused": false,
+        "mode_id": 1,
+        "level": 5,
+        "remaining": 1830,
+        "total": 1830,
+        "battery_percent": 80,
+        "temperature": null,
+        "impedance": null
+      }
+    },
+    {
+      "name": "启停成功完整响应",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "12",
+      "data_hex": "00 01 01 05 07 26 07 26 50 FF FF 00",
+      "frame_hex": "55 BB 0C 12 00 01 01 05 07 26 07 26 50 FF FF 00 DD",
+      "data_length": 12,
+      "frame_length": 17,
+      "expected": {
+        "result": 0,
+        "kind": "control_ack"
+      }
+    },
+    {
+      "name": "主动短状态非ACK",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "12",
+      "data_hex": "01 05 01 00",
+      "frame_hex": "55 BB 04 12 01 05 01 00 2D",
+      "data_length": 4,
+      "frame_length": 9,
+      "expected": {
+        "kind": "unsolicited_short_status",
+        "state": 1
+      }
+    },
+    {
+      "name": "授时2026-10-15周四14:30:00北京时间",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "0F",
+      "data_hex": "00 30 14 15 10 04 26",
+      "frame_hex": "55 BB 07 0F 00 30 14 15 10 04 26 B9",
+      "data_length": 7,
+      "frame_length": 12,
+      "expected": {
+        "beijing": "2026-10-15T14:30:00+08:00"
+      }
+    },
+    {
+      "name": "读取记录摘要token1",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "25",
+      "data_hex": "00 00 00 00 01",
+      "frame_hex": "55 BB 05 25 00 00 00 00 01 3B",
+      "data_length": 5,
+      "frame_length": 10,
+      "expected": {
+        "op": 0,
+        "token": 1
+      }
+    },
+    {
+      "name": "记录摘要count1-generation7",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "25",
+      "data_hex": "00 00 00 00 01 00 03 00 01 00 64 00 00 00 07",
+      "frame_hex": "55 BB 0F 25 00 00 00 00 01 00 03 00 01 00 64 00 00 00 07 B4",
+      "data_length": 15,
+      "frame_length": 20,
+      "expected": {
+        "op": 0,
+        "token": 1,
+        "status": 0,
+        "schema": 3,
+        "count": 1,
+        "capacity": 100,
+        "generation": 7
+      }
+    },
+    {
+      "name": "读取记录索引0-token2-generation7",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "25",
+      "data_hex": "01 00 00 00 02 00 00 00 07 00 00",
+      "frame_hex": "55 BB 0B 25 01 00 00 00 02 00 00 00 07 00 00 4A",
+      "data_length": 11,
+      "frame_length": 16,
+      "expected": {
+        "op": 1,
+        "token": 2,
+        "generation": 7,
+        "index": 0
+      }
+    },
+    {
+      "name": "未授时记录ID42",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "25",
+      "data_hex": "01 00 00 00 02 00 52 43 03 01 00 00 00 00 07 26 00 78 01 01 05 04 00 00 00 2A 00 00",
+      "frame_hex": "55 BB 1C 25 01 00 00 00 02 00 52 43 03 01 00 00 00 00 07 26 00 78 01 01 05 04 00 00 00 2A 00 00 C7",
+      "data_length": 28,
+      "frame_length": 33,
+      "expected": {
+        "op": 1,
+        "token": 2,
+        "status": 0,
+        "record_id": 42,
+        "start_valid": false,
+        "planned_seconds": 1830,
+        "running_seconds": 120,
+        "max_level": 5,
+        "average_level": 4
+      }
+    },
+    {
+      "name": "删除ID42-token3-generation7",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "25",
+      "data_hex": "02 00 00 00 03 00 00 00 07 00 00 00 2A",
+      "frame_hex": "55 BB 0D 25 02 00 00 00 03 00 00 00 07 00 00 00 2A 78",
+      "data_length": 13,
+      "frame_length": 18,
+      "expected": {
+        "op": 2,
+        "token": 3,
+        "generation": 7,
+        "record_id": 42
+      }
+    },
+    {
+      "name": "清空-token4-generation7",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "25",
+      "data_hex": "03 00 00 00 04 00 00 00 07 AA",
+      "frame_hex": "55 BB 0A 25 03 00 00 00 04 00 00 00 07 AA F7",
+      "data_length": 10,
+      "frame_length": 15,
+      "expected": {
+        "op": 3,
+        "token": 4,
+        "generation": 7
+      }
+    },
+    {
+      "name": "记录版本变化拒绝",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "25",
+      "data_hex": "01 00 00 00 02 03",
+      "frame_hex": "55 BB 06 25 01 00 00 00 02 03 41",
+      "data_length": 6,
+      "frame_length": 11,
+      "expected": {
+        "op": 1,
+        "token": 2,
+        "status": 3
+      }
+    },
+    {
+      "name": "完整模式替换编码示例",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "36",
+      "data_hex": "7B 22 69 64 22 3A 31 2C 22 74 79 70 65 22 3A 30 2C 22 66 72 65 71 22 3A 32 30 2C 22 70 77 22 3A 32 30 30 2C 22 6F 6E 22 3A 36 30 30 30 30 30 30 30 2C 22 6F 66 66 22 3A 36 30 30 30 30 30 30 30 2C 22 68 6F 6C 64 22 3A 31 2C 22 64 75 72 22 3A 33 30 7D",
+      "frame_hex": "55 BB 53 36 7B 22 69 64 22 3A 31 2C 22 74 79 70 65 22 3A 30 2C 22 66 72 65 71 22 3A 32 30 2C 22 70 77 22 3A 32 30 30 2C 22 6F 6E 22 3A 36 30 30 30 30 30 30 30 2C 22 6F 66 66 22 3A 36 30 30 30 30 30 30 30 2C 22 68 6F 6C 64 22 3A 31 2C 22 64 75 72 22 3A 33 30 7D D8",
+      "data_length": 83,
+      "frame_length": 88,
+      "expected": {
+        "id": 1,
+        "json_bytes": 83,
+        "not_for_automatic_execution": true
+      }
+    },
+    {
+      "name": "START长度288仅编码示例",
+      "channel": "ota_command_8022",
+      "direction": "A→D",
+      "frame_hex": "53 4A 30 32 01 00 00 00 20 01 00 00 00 00 00 00 F5 08 89 A8",
+      "frame_length": 20,
+      "expected": {
+        "opcode": 1,
+        "size": 288,
+        "synthetic": true
+      }
+    },
+    {
+      "name": "END",
+      "channel": "ota_command_8022",
+      "direction": "A→D",
+      "frame_hex": "53 4A 30 32 02 00 00 00 00 00 00 00 00 00 00 00 E7 B3 16 80",
+      "frame_length": 20,
+      "expected": {
+        "opcode": 2,
+        "size": 0,
+        "synthetic": true
+      }
+    },
+    {
+      "name": "CANCEL",
+      "channel": "ota_command_8022",
+      "direction": "A→D",
+      "frame_hex": "53 4A 30 32 03 00 00 00 00 00 00 00 00 00 00 00 88 FF B3 1B",
+      "frame_length": 20,
+      "expected": {
+        "opcode": 3,
+        "size": 0,
+        "synthetic": true
+      }
+    },
+    {
+      "name": "APPLY",
+      "channel": "ota_command_8022",
+      "direction": "A→D",
+      "frame_hex": "53 4A 30 32 04 00 00 00 00 00 00 00 00 00 00 00 07 16 2B 6F",
+      "frame_length": 20,
+      "expected": {
+        "opcode": 4,
+        "size": 0,
+        "synthetic": true
+      }
+    },
+    {
+      "name": "OTA数据offset0载荷01020304仅编码示例",
+      "channel": "ota_data_8020",
+      "direction": "A→D",
+      "frame_hex": "00 00 00 00 01 02 03 04 B8 FB 5A F2",
+      "frame_length": 12,
+      "expected": {
+        "offset": 0,
+        "payload_hex": "01 02 03 04",
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN读取",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "57",
+      "data_hex": "00",
+      "frame_hex": "55 BB 01 57 00 68",
+      "data_length": 1,
+      "frame_length": 6,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN未设置",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "00 00",
+      "frame_hex": "55 BB 02 57 00 00 69",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN读取成功",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "00 00 53 4A 30 31 2D 30 30 30 30 30 31",
+      "frame_hex": "55 BB 0D 57 00 00 53 4A 30 31 2D 30 30 30 30 30 31 C0",
+      "data_length": 13,
+      "frame_length": 18,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN写入",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "57",
+      "data_hex": "01 53 4A 30 31 2D 30 30 30 30 30 31",
+      "frame_hex": "55 BB 0C 57 01 53 4A 30 31 2D 30 30 30 30 30 31 C0",
+      "data_length": 12,
+      "frame_length": 17,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN写入成功",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "01 00 53 4A 30 31 2D 30 30 30 30 30 31",
+      "frame_hex": "55 BB 0D 57 01 00 53 4A 30 31 2D 30 30 30 30 30 31 C1",
+      "data_length": 13,
+      "frame_length": 18,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN格式错误",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "01 01",
+      "frame_hex": "55 BB 02 57 01 01 6B",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN存储错误",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "01 02",
+      "frame_hex": "55 BB 02 57 01 02 6C",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN设备忙",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "01 03",
+      "frame_hex": "55 BB 02 57 01 03 6D",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN空请求错误",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "FF 01",
+      "frame_hex": "55 BB 02 57 FF 01 69",
+      "data_length": 2,
+      "frame_length": 7,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "SN最长读取回复",
+      "channel": "business",
+      "direction": "D→A",
+      "cmd": "57",
+      "data_hex": "00 00 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41",
+      "frame_hex": "55 BB 22 57 00 00 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 A9",
+      "data_length": 34,
+      "frame_length": 39,
+      "expected": {
+        "synthetic": true
+      }
+    },
+    {
+      "name": "新增默认Burst参数编码示例",
+      "channel": "business",
+      "direction": "A→D",
+      "cmd": "36",
+      "data_hex": "7B 22 74 79 70 65 22 3A 31 2C 22 66 72 65 71 22 3A 31 30 30 2C 22 70 77 22 3A 32 30 30 2C 22 62 6E 22 3A 35 2C 22 62 66 72 65 71 22 3A 34 2C 22 6F 6E 22 3A 36 30 30 30 30 30 30 30 2C 22 6F 66 66 22 3A 36 30 30 30 30 30 30 30 2C 22 68 6F 6C 64 22 3A 31 2C 22 64 75 72 22 3A 33 30 7D",
+      "frame_hex": "55 BB 5E 36 7B 22 74 79 70 65 22 3A 31 2C 22 66 72 65 71 22 3A 31 30 30 2C 22 70 77 22 3A 32 30 30 2C 22 62 6E 22 3A 35 2C 22 62 66 72 65 71 22 3A 34 2C 22 6F 6E 22 3A 36 30 30 30 30 30 30 30 2C 22 6F 66 66 22 3A 36 30 30 30 30 30 30 30 2C 22 68 6F 6C 64 22 3A 31 2C 22 64 75 72 22 3A 33 30 7D 08",
+      "data_length": 94,
+      "frame_length": 99,
+      "expected": {
+        "synthetic": true,
+        "not_auto_send": true
+      }
+    }
+  ],
+  "document_version": "1.1"
+}

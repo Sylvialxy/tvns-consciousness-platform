@@ -155,8 +155,8 @@ class PresetFragment : Fragment() {
                 layoutDualConfig.isVisible = true
                 cardThresholdLimits.isVisible = true // 需要显示基线设置(上下限)
                 // 设置双参数的含义
-                paramViewEnhanced.setTitle("增强型参数 (状态较差)")
-                paramViewMaintenance.setTitle("维持型参数 (状态较优)")
+                paramViewEnhanced.setTitle("参数组 A（阈值未满足）")
+                paramViewMaintenance.setTitle("参数组 B（阈值满足）")
             }
 
             R.id.chip_trend -> {
@@ -165,15 +165,15 @@ class PresetFragment : Fragment() {
                 cardThresholdLimits.isVisible = false // 趋势策略不需要手动设基线
 
                 // 设置双参数的含义
-                paramViewEnhanced.setTitle("增强型参数 (下降/平稳)")
-                paramViewMaintenance.setTitle("维持型参数 (上升趋势)")
+                paramViewEnhanced.setTitle("参数组 A（RMSSD 下降趋势）")
+                paramViewMaintenance.setTitle("参数组 B（RMSSD 上升趋势）")
             }
 
             R.id.chip_bayes -> {
                 // --- 最优参数预测 ---
                 layoutSingleConfig.isVisible = true
                 paramViewSingle.setTitle("初始探索参数")
-                tvSingleHint.text = "算法将以此参数为起点，自动寻找最优解"
+                tvSingleHint.text = "以 RMSSD 为算法目标探索频率参数；意识变化需另行临床评估。"
             }
         }
     }
@@ -255,7 +255,7 @@ class PresetFragment : Fragment() {
                 val maintenance = paramViewMaintenance.getParams()
 
                 if (enhanced == null || maintenance == null) {
-                    Toast.makeText(context, "请补全[增强型]和[维持型]两组参数", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "请补全参数组 A 和参数组 B", Toast.LENGTH_SHORT).show()
                     return // 返回 null, 此时 config 类型推断需要注意，这里直接 return 结束方法
                 }
 
@@ -312,7 +312,7 @@ class PresetFragment : Fragment() {
             // 假设 MainActivity 中有 interventionManager 实例
             // 或者通过 ViewModel:
             viewModel.interventionManager.applyConfig(config)
-            Toast.makeText(context, "策略已配置并启动", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "策略已配置；启动时将停止、保存并回读参数，再开启新疗程", Toast.LENGTH_LONG).show()
             // 可选：自动跳转或关闭 Fragment
             // dismiss()
         }

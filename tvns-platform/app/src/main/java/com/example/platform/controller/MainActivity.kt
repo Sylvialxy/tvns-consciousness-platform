@@ -18,7 +18,9 @@ import androidx.lifecycle.lifecycleScope
 import com.example.platform.R
 import com.example.platform.bluetooth.BleCallback
 import com.example.platform.bluetooth.BleClient
-import com.example.platform.bluetooth.BluetoothClient
+import com.example.platform.sj01.Sj01Manager
+import com.example.platform.sj01.StimulationRole
+import com.example.platform.sj01.Sj01DevicePicker
 import com.example.platform.bluetooth.ByteUtil
 import com.example.platform.logic.AppMode
 import com.example.platform.logic.strategy.InterventionManager
@@ -46,7 +48,7 @@ import java.time.ZoneId
 
 
 @SuppressLint("MissingPermission")
-class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.BluetoothListener, WristbandCallback, CatEyeCallback {
+class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEyeCallback {
     // 管理各个页面
     private val deviceFragment = DeviceFragment()
     private val presetFragment = PresetFragment()
@@ -60,7 +62,9 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     // 蓝牙通信客户端
     private lateinit var bleClient: BleClient // 低功耗蓝牙客户端
-    private lateinit var bluetoothClient: BluetoothClient // 经典蓝牙客户端
+    lateinit var stimulationDevices: Sj01Manager
+        private set
+    private var stimulationPicker: Sj01DevicePicker? = null
     private lateinit var wristbandClient: WristbandBleClient
     private lateinit var wristbandRecorder: WristbandSessionRecorder
     private lateinit var wristbandCsvExporter: WristbandCsvExporter
@@ -71,12 +75,11 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     private lateinit var mainViewModel : MainViewModel
 
     private var ecgDevice: BluetoothDevice? = null
-    private var vnsDevice: BluetoothDevice? = null
 
     private var currentMode = AppMode.IDLE
     private var wristbandPermissionRequestPending = false
     private var catEyePermissionRequestPending = false
-    private var stimulationPermissionRequestPending = false
+    private var stimulationPermissionRequestPending: StimulationRole? = null
 
     // 声明 Controller
     lateinit var tvnsController: TvnsController
@@ -120,8 +123,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         // 蓝牙模块
         bleClient = BleClient(this)
         bleClient.setBleCallback(this)
-        bluetoothClient = BluetoothClient.getInstance(this)
-        bluetoothClient.setListener(this)
+        stimulationDevices = Sj01Manager.get(this)
         wristbandClient = WristbandBleClient(this, this)
         wristbandRecorder = WristbandSessionRecorder(this)
         wristbandCsvExporter = WristbandCsvExporter(this)
@@ -130,19 +132,18 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
             CatEyeAcquisitionService.command(this, CatEyeAcquisitionService.CONNECT, device.address)
         }
 
-        // 初始化 Controller
-        // 将 ViewModel 的连接状态判断通过 Lambda 传进去
-        tvnsController = TvnsController(
-            bluetoothClient = bluetoothClient,
-            isDeviceConnected = {
-                deviceViewModel.device2Connected.value == true
-            }
-        )
+        tvnsController = TvnsController(stimulationDevices)
         // VM
         deviceViewModel = ViewModelProvider(this)[DeviceViewModel::class.java]
         mainViewModel = ViewModelProvider(this)[MainViewModel::class.java]
 
         mainViewModel.interventionManager = InterventionManager(tvnsController, scope = lifecycleScope,ecgRepository = mainViewModel.repository)
+        lifecycleScope.launch {
+            stimulationDevices.state.collect { state ->
+                deviceViewModel.setDevice2Connected(state.selected.ready)
+                deviceViewModel.setDevice2Online(state.devices.any { it.ready })
+            }
+        }
     }
 
     private fun initView() {
@@ -158,7 +159,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         setSupportActionBar(toolbar)
 
         // 2. 设置标题 (XML中已设置，这里是为了保险或动态修改)
-        supportActionBar?.title = "自适应反馈的 tVNS 干预系统"
+        supportActionBar?.title = getString(R.string.app_name)
 
         fun updateNavigationIcon() {
             supportActionBar?.setDisplayHomeAsUpEnabled(
@@ -264,7 +265,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         catEyeClient.searchDevice()
     }
 
-    fun connectVNSDevice() {
+    fun connectVNSDevice(role: StimulationRole = stimulationDevices.state.value.selectedRole) {
         val requiredPermissions = arrayOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_CONNECT
@@ -272,11 +273,16 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         if (requiredPermissions.any {
                 ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
             }) {
-            stimulationPermissionRequestPending = true
+            stimulationPermissionRequestPending = role
             ActivityCompat.requestPermissions(this, requiredPermissions, REQUEST_CODE_PERMISSIONS)
             return
         }
-        bluetoothClient.searchDevice(this)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4104)
+        }
+        stimulationPicker?.close()
+        stimulationPicker = Sj01DevicePicker(this, role, stimulationDevices).also { it.show() }
     }
 
     // --- 采集与传输控制 ---
@@ -308,7 +314,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                         val exportedPath = wristbandCsvExporter.export(files)
                         deviceViewModel.setWristbandRecordingStatus("已导出：$exportedPath")
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, "CSV 已导出到下载/tVNS", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@MainActivity, "CSV 已导出到下载/${getString(R.string.export_folder)}", Toast.LENGTH_SHORT).show()
                         }
                     } catch (error: Exception) {
                         deviceViewModel.setWristbandRecordingStatus("导出失败，原件已保存：${files.ecgFile.parent}")
@@ -375,14 +381,15 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                 } else if (catEyePermissionRequestPending) {
                     catEyePermissionRequestPending = false
                     connectCatEyeDevice()
-                } else if (stimulationPermissionRequestPending) {
-                    stimulationPermissionRequestPending = false
-                    connectVNSDevice()
+                } else if (stimulationPermissionRequestPending != null) {
+                    val role = stimulationPermissionRequestPending!!
+                    stimulationPermissionRequestPending = null
+                    connectVNSDevice(role)
                 } else onAllPermissionsGranted()
             } else {
                 wristbandPermissionRequestPending = false
                 catEyePermissionRequestPending = false
-                stimulationPermissionRequestPending = false
+                stimulationPermissionRequestPending = null
                 onPermissionsDenied()
             }
         }
@@ -392,7 +399,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         val bluetoothAdapter = BluetoothAdapter.getDefaultAdapter()
         if (bluetoothAdapter != null && bluetoothAdapter.isEnabled) {
             bleClient.startScan()
-            bluetoothClient.searchDevice(this)
+            connectVNSDevice()
         } else {
             bleClient.ensureBluetoothEnabled()
         }
@@ -430,18 +437,6 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         // 注意：原 Java 代码这里写的是 deviceViewModel.pushRawBluetoothData(bytes);
         // 但参数名是 data，这里修正为 data
         mainViewModel.pushRawBluetoothData(data)
-    }
-
-    override fun onDeviceFound(device: BluetoothDevice?) {
-        deviceViewModel.setDevice2Online(true)
-    }
-
-    override fun onConnected(isSuccess: Boolean) {
-        deviceViewModel.setDevice2Connected(isSuccess)
-    }
-
-    override fun onDisconnected() {
-        deviceViewModel.setDevice2Connected(false)
     }
 
     override fun onWristbandFound(device: BluetoothDevice, rssi: Int) {
@@ -525,6 +520,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onDestroy() {
+        stimulationPicker?.close()
         wristbandRecorder.close()
         wristbandClient.close()
         catEyeClient.close()

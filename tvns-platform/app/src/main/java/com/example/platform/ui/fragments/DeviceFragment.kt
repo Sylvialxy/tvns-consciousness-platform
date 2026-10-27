@@ -35,18 +35,14 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
     // 视图控件声明
     private lateinit var btnConnectECG: MaterialButton
-    private lateinit var btnConnectVNS: MaterialButton
     private lateinit var btnCollect: MaterialButton
     private lateinit var btnStopCollect: MaterialButton
     private lateinit var btnConnectCatEye: MaterialButton
     private lateinit var btnStartCatEye: MaterialButton
     private lateinit var btnStopCatEye: MaterialButton
-    private lateinit var channelChipGroup: ChipGroup
 
     private lateinit var device1State: TextView
     private lateinit var device1Connected: TextView
-    private lateinit var device2State: TextView
-    private lateinit var device2Connected: TextView
     private lateinit var wristbandStatus: TextView
     private lateinit var wristbandStatistics: TextView
     private lateinit var wristbandLatestHex: TextView
@@ -66,14 +62,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private fun initView(view: View) {
         // 使用 apply 块或者直接赋值均可，这里保持简单清晰
         btnConnectECG = view.findViewById(R.id.btn_connect_device1)
-        btnConnectVNS = view.findViewById(R.id.btn_connect_device2)
         btnCollect = view.findViewById(R.id.btn_collect_device1)
         btnStopCollect = view.findViewById(R.id.btn_stop_collect_device1)
         device1State = view.findViewById(R.id.device1_state)
         device1Connected = view.findViewById(R.id.device1_connected_text)
-        device2State = view.findViewById(R.id.device2_state)
-        device2Connected = view.findViewById(R.id.device2_connected_text)
-        channelChipGroup = view.findViewById(R.id.channel_chip_group)
         wristbandStatus = view.findViewById(R.id.wristband_status)
         wristbandStatistics = view.findViewById(R.id.wristband_statistics)
         wristbandLatestHex = view.findViewById(R.id.wristband_latest_hex)
@@ -85,45 +77,20 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         catEyeList = view.findViewById(R.id.cateye_device_list)
         catEyeRows.clear()
 
-        listOf(btnConnectECG, btnConnectVNS, btnConnectCatEye, btnCollect, btnStartCatEye)
+        listOf(btnConnectECG, btnConnectCatEye, btnCollect, btnStartCatEye)
             .forEach { styleDeviceButton(it, "#2456A6") }
         listOf(btnStopCollect, btnStopCatEye).forEach { styleDeviceButton(it, "#B3261E") }
-        val checkedStates = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        listOf(R.id.chip_channel_1, R.id.chip_channel_2, R.id.chip_channel_3).forEach { id ->
-            view.findViewById<Chip>(id).apply {
-                chipBackgroundColor = ColorStateList(checkedStates,
-                    intArrayOf(Color.parseColor("#2456A6"), Color.parseColor("#E5EAF1")))
-                setTextColor(ColorStateList(checkedStates,
-                    intArrayOf(Color.WHITE, Color.parseColor("#334155"))))
-            }
-        }
+        view.findViewById<com.example.platform.sj01.Sj01ControlPanel>(R.id.sj01_panel)
+            .bind(viewLifecycleOwner, mainActivity)
 
-        // 同步当前通道状态到 UI（显式处理所有通道，确保默认1通道）
-        when (mainActivity.tvnsController.channel) {
-            0x01.toByte() -> channelChipGroup.check(R.id.chip_channel_1)
-            0x02.toByte() -> channelChipGroup.check(R.id.chip_channel_2)
-            0x04.toByte() -> channelChipGroup.check(R.id.chip_channel_3)
-        }
     }
 
     private fun initEvent() {
         // Lambda 表达式简化点击事件
         btnConnectECG.setOnClickListener { mainActivity.connectECGDevice() }
-        btnConnectVNS.setOnClickListener { mainActivity.connectVNSDevice() }
         btnConnectCatEye.setOnClickListener { mainActivity.connectCatEyeDevice() }
         btnStartCatEye.setOnClickListener { mainActivity.ctrlCatEyeCollect(true) }
         btnStopCatEye.setOnClickListener { mainActivity.ctrlCatEyeCollect(false) }
-
-        channelChipGroup.setOnCheckedChangeListener { _, checkedId ->
-            val newChannel = when (checkedId) {
-                R.id.chip_channel_1 -> 0x01.toByte()
-                R.id.chip_channel_2 -> 0x02.toByte()
-                R.id.chip_channel_3 -> 0x04.toByte()
-                else -> return@setOnCheckedChangeListener
-            }
-            mainActivity.tvnsController.channel = newChannel
-            Log.i(TAG, "刺激通道切换: 0x${String.format("%02X", newChannel)}")
-        }
 
         // 4. 简化 Boolean 判断：Kotlin 中 Nullable Boolean 直接 == true 即可，无需 Boolean.TRUE.equals
         btnCollect.setOnClickListener {
@@ -165,14 +132,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
             renderCatEyes(devices)
         }
 
-        // Device 2 状态
-        viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->
-                updateStatusTag(device2State, isOnline == true, "设备在线", "设备离线")
-        }
 
-        viewModel.device2Connected.observe(viewLifecycleOwner) { isConnected ->
-                updateStatusTag(device2Connected, isConnected == true, "已连接", "未连接")
-        }
     }
 
     private fun renderCatEyes(devices: List<CatEyeDeviceStatus>) {

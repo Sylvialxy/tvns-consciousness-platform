@@ -18,9 +18,7 @@ data class StimParam(
     /** 脉冲宽度 (μs), 默认 200μs */
     var pulseWidth: Int = 200,
 
-    /** 刺激强度 (电流), 对应协议 params[6].
-     * 建议 UI 层显示 mA (Float), 底层传输转为 Int (DAC值).
-     * 这里假设 100 代表 1.0mA，或者直接存储整数步进值 */
+    /** SJ01 强度档位，0～20；不是电流单位。 */
     var currentIntensity: Int = 0,
 
     // ============ 2. 模式与调制参数 ============
@@ -28,37 +26,31 @@ data class StimParam(
     var mode: StimMode = StimMode.TONIC,
 
     /** * Burst 调制频率 (Hz), 仅在 BURST 模式下有效.
-     * 对应协议 params[2]. 例如 2Hz, 0.5Hz 等.
+     * SJ01簇频率bfreq，本参数编辑器使用整数Hz。
      * 若为 0，则视为 Tonic 模式逻辑.
      */
     var burstFreq: Int = 0,
 
+    /** 每簇完整载波周期数。 */
+    var burstCycles: Int = 5,
+
     // ============ 3. 宏观时序控制 (Block Cycle) ============
     /** * 宏观周期的开启时间 (秒).
-     * 对应协议 BlockOnTime.
+     * SJ01的on字段，发送时将秒换算为微秒。
      */
     var blockOnTime: Int = 30,
 
     /** * 宏观周期的关闭时间 (秒).
-     * 对应协议 BlockOffTime.
+     * SJ01的off字段，发送时将秒换算为微秒。
      */
     var blockOffTime: Int = 30,
 
     // ============ 4. 全局控制 ============
     /** * 总持续时间 (分钟).
-     * 对应协议 params[5], 协议内部会转为秒 (3字节).
+     * SJ01模式dur字段，以分钟保存。
      */
-    var durationMinutes: Int = 20,
+    var durationMinutes: Int = 20
 
-    /**
-     * 上升时间 (秒), 协议默认 5
-     */
-    var riseTime: Int = 5,
-
-    /**
-     * 下降时间 (秒), 协议默认 5
-     */
-    var fallTime: Int = 5
 
 ) : Parcelable {
 

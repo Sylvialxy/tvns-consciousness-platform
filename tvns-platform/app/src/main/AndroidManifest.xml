@@ -57,6 +57,8 @@
         android:name=".MyApplication"
         tools:ignore="UniquePermission">
 
+        <service android:name=".sj01.Sj01ConnectionService"
+            android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service android:name=".cateye.CatEyeAcquisitionService"
             android:exported="false" android:foregroundServiceType="connectedDevice" />
         <activity

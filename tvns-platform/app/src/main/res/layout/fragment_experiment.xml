@@ -219,7 +219,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="刺激参数"
+                android:text="刺激靶点（自由选择，无固定顺序）"
                 android:textColor="#475569"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -253,7 +253,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="A"
+                            android:text="三叉"
                             android:textColor="#6750A4"
                             android:textSize="18sp"
                             android:textStyle="bold" />
@@ -262,7 +262,7 @@
                             android:id="@+id/param_a_text"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="25Hz / 500μs"
+                            android:text="使用绑定设备模式"
                             android:textColor="#475569"
                             android:textSize="12sp" />
 
@@ -301,7 +301,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="B"
+                            android:text="迷走"
                             android:textColor="#6750A4"
                             android:textSize="18sp"
                             android:textStyle="bold" />
@@ -310,7 +310,7 @@
                             android:id="@+id/param_b_text"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="50Hz / 500μs"
+                            android:text="使用绑定设备模式"
                             android:textColor="#475569"
                             android:textSize="12sp" />
 
@@ -349,7 +349,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="C"
+                            android:text="正中"
                             android:textColor="#6750A4"
                             android:textSize="18sp"
                             android:textStyle="bold" />
@@ -358,7 +358,7 @@
                             android:id="@+id/param_c_text"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Burst 25Hz / 1000Hz / 500μs"
+                            android:text="使用绑定设备模式"
                             android:textColor="#475569"
                             android:textSize="12sp" />
 
@@ -412,6 +412,9 @@
             </com.google.android.material.card.MaterialCardView>
 
             <!-- 电流调节 -->
+            <com.example.platform.sj01.Sj01SessionControls
+                android:id="@+id/sj01_session_controls" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="12dp" />
             <com.example.platform.ui.widgets.CurrentView
                 android:id="@+id/current_view"
                 android:layout_width="match_parent"
@@ -419,9 +422,9 @@
                 android:layout_marginTop="8dp"
                 app:cardElevation="0dp"
                 app:scv_defaultValue="0.0"
-                app:scv_maxValue="3.0"
+                app:scv_maxValue="20"
                 app:scv_minValue="0.0"
-                app:scv_stepSize="0.1"
+                app:scv_stepSize="1"
                 app:scv_title="刺激强度" />
 
         </LinearLayout>
@@ -449,7 +452,7 @@
             android:backgroundTint="@color/white"
             android:elevation="0dp"
             android:stateListAnimator="@null"
-            android:text="开始"
+            android:text="开始研究记录"
             android:textColor="#2E7D32"
             android:textSize="16sp"
             android:textStyle="bold"

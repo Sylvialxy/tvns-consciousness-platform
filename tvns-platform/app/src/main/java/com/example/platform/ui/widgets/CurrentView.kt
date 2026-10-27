@@ -29,15 +29,15 @@ class CurrentView @JvmOverloads constructor(
 
     // 逻辑参数
     private var minValue = 0.0f
-    private var maxValue = 3.6f // 通常 tVNS 最大到 2.0-3.6mA
-    private var stepSize = 0.1f
+    private var maxValue = 20f
+    private var stepSize = 1f
 
     // 状态标记
     private var isInternalChange = false // 用于防止 setIntensity 触发回调
 
     /**
      * 强度变化回调
-     * 参数 Float: 当前电流值 (mA)
+     * 参数 Float: SJ01强度档位 (0～20)
      * 只有用户操作（点击按钮或拖动滑块）时才会触发
      */
     var onIntensityChangeListener: ((Float) -> Unit)? = null
@@ -58,8 +58,8 @@ class CurrentView @JvmOverloads constructor(
         attrs?.let {
             val typedArray = context.obtainStyledAttributes(it, R.styleable.StimulationControlView)
             minValue = typedArray.getFloat(R.styleable.StimulationControlView_scv_minValue, 0.0f)
-            maxValue = typedArray.getFloat(R.styleable.StimulationControlView_scv_maxValue, 3.0f)
-            stepSize = typedArray.getFloat(R.styleable.StimulationControlView_scv_stepSize, 0.1f)
+            maxValue = typedArray.getFloat(R.styleable.StimulationControlView_scv_maxValue, 20f)
+            stepSize = typedArray.getFloat(R.styleable.StimulationControlView_scv_stepSize, 1f)
             val defaultVal = typedArray.getFloat(R.styleable.StimulationControlView_scv_defaultValue, 0.0f)
             val title = typedArray.getString(R.styleable.StimulationControlView_scv_title)
 
@@ -103,6 +103,7 @@ class CurrentView @JvmOverloads constructor(
             // if (fromUser) onIntensityChangeListener?.invoke(value)
         }
 
+        slider.visibility = android.view.View.GONE
         slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {
                 // 开始拖动，可以在这里暂停其他 UI 更新
@@ -158,11 +159,11 @@ class CurrentView @JvmOverloads constructor(
     }
 
     private fun updateValueDisplay(value: Float) {
-        tvValue.text = String.format("%.1f", value)
+        tvValue.text = value.toInt().toString()
     }
 
     private fun updateRangeHint() {
-        tvRangeHint.text = "范围 ${String.format("%.1f", minValue)}-${String.format("%.1f", maxValue)} mA"
+        tvRangeHint.text = "0～20 档；每次调整一档，以设备回读为准"
     }
 
     // --- 公开 API ---

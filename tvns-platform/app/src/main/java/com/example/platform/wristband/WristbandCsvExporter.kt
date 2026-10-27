@@ -2,13 +2,14 @@ package com.example.platform.wristband
 
 import android.content.ContentValues
 import android.content.Context
+import com.example.platform.R
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 
 class WristbandCsvExporter(private val context: Context) {
     fun export(files: WristbandSessionFiles): String {
-        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/tVNS/${files.sessionId}"
+        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/${context.getString(R.string.export_folder)}/${files.sessionId}"
         exportOne(files.ecgFile, relativePath)
         exportOne(files.eventsFile, relativePath)
         return relativePath

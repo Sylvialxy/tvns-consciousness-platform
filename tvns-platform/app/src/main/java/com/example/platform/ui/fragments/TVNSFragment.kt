@@ -23,7 +23,6 @@ import com.github.mikephil.charting.interfaces.datasets.ILineDataSet
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.launch
 
-import java.util.Random
 
 class TVNSFragment : Fragment(R.layout.fragment_tvns) {
 
@@ -50,14 +49,16 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         initView(view)
         initChart()
         initEvent()
+        view.findViewById<com.example.platform.sj01.Sj01SessionControls>(R.id.sj01_session_controls).bind(viewLifecycleOwner, mainActivity)
 
         // 订阅 ViewModel 数据流 (如果有的话)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // 假设 viewModel.tvnsData 是一个 StateFlow
                 viewModel.tvnsData.collect { (rmssd, lf, hf) ->
-                    addEntry(rmssd.toFloat())
-                    updateLFHFRatio(lf.toFloat(),hf.toFloat())
+                    if (rmssd > 0) addEntry(rmssd.toFloat())
+                    if (lf >= 0 && hf > 0) updateLFHFRatio(lf.toFloat(), hf.toFloat())
+                    else ratioText.text = "—"
                 }
             }
         }
@@ -80,18 +81,17 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         btnStart.setOnClickListener { startIntervention() }
         btnStop.setOnClickListener{ stopIntervention() }
 
-        // 1. 初始化监听器
-        currentView.onIntensityChangeListener = { intensityMa ->
-            // 用户调整了电流 (例如 1.5 mA)
-            // 步骤A: 转换为协议需要的整数值 (假设 1.0mA = 10)
-            // 具体转换系数请根据 StimParam 定义或硬件协议修改
-            val intensityInt = (intensityMa * 10).toInt()
-            // 步骤B: 通过 Controller 发送指令
-            // 这里的 updateIntensity 是我们之前在 TvnsController 中实现的单指令方法
-            mainActivity.tvnsController.updateIntensity(intensityInt)
-
-            // 可选：记录日志
-            // Log.d("TvnsFragment", "用户调整电流: $intensityMa mA -> cmd: $intensityInt")
+        currentView.onIntensityChangeListener = { level ->
+            mainActivity.tvnsController.updateIntensity(level.toInt())
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainActivity.stimulationDevices.state.collect { state ->
+                    currentView.isEnabled = state.selected.ready && !state.busy
+                    state.selected.status?.let { currentView.setIntensity(it.intensity.toFloat()) }
+                    btnStart.isEnabled = !state.busy && state.selected.ready && state.selected.selectedMode != null
+                }
+            }
         }
     }
 
@@ -124,13 +124,9 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             }
         }
 
-        // 创建初始模拟数据
+        // Monitoring starts with an empty chart and is populated only by valid live metrics.
         val entries = ArrayList<Entry>()
-        val random = Random()
-        for (i in 0 until 20) {
-            val yValue = random.nextFloat() * 20
-            entries.add(Entry(i.toFloat(), yValue))
-        }
+        lineChart.setNoDataText("等待有效 HRV 数据")
 
         dataSet = LineDataSet(entries, "HRV(RMSSD) Over Time").apply {
             color = Color.BLACK

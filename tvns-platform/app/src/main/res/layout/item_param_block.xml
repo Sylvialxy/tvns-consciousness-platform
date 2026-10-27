@@ -89,7 +89,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="输出模式 (Mode)"
+            android:text="波形类型 (Waveform)"
             android:textSize="13sp"
             android:textStyle="bold"
             android:textColor="#44474F"
@@ -108,7 +108,7 @@
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
                 android:layout_weight="1"
-                android:text="连续 (Tonic)"
+                android:text="矩形波 (Tonic)"
                 android:layout_height="wrap_content" />
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_mode_burst"
@@ -140,14 +140,22 @@
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="簇内调制频率"
-                app:helperText="Burst模式下的低频载波"
+                android:hint="簇频率"
+                app:helperText="每秒输出的簇数（载波频率由上方频率设置）"
                 app:suffixText="Hz">
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/et_burst_freq"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:inputType="number"/>
+            </com.google.android.material.textfield.TextInputLayout>
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:hint="每簇完整载波周期数" app:helperText="双向波形一个周期含正、负两相">
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/et_burst_cycles" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="number" android:text="5" />
             </com.google.android.material.textfield.TextInputLayout>
         </LinearLayout>
 

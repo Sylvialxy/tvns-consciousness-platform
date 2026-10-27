@@ -22,6 +22,8 @@ import com.example.platform.controller.MainActivity
 import com.example.platform.logic.AppMode
 import com.example.platform.tvns.StimMode
 import com.example.platform.tvns.StimParam
+import com.example.platform.sj01.StimulationRole
+import com.example.platform.sj01.TherapyState
 import com.example.platform.ui.widgets.CurrentView
 import com.example.platform.ui.widgets.EcgView
 import com.example.platform.viewmodel.MainViewModel
@@ -37,11 +39,11 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * tVNS 实验 Fragment
+ * 外周神经刺激与监测研究页面
  *
  * 实验流程：
  * 1. 干预前基线 (5min): 静息采集，以 5min 时间窗口计算 RMSSD 作为 R_base
- * 2. 干预 (20min): 以 5min 为时间窗口更新当前 RMSSD，并每 5min 判断 RMSSD与 R_base关系决定是否切换参数
+ * 2. 干预 (20min): 按5min窗口记录RMSSD，调控目标由用户自由选择和切换。
  * 3. 干预后基线 (5min): 静息采集，同干预前
  */
 class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
@@ -73,13 +75,15 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     private var currentPhase = ExperimentPhase.IDLE
     private var elapsedSeconds = 0
     private var rBase = 0.0
-    private var currentParamIndex = 0  // 0=A, 1=B, 2=C
+    private var currentRole = StimulationRole.VAGUS
     private var timerJob: Job? = null
+    private var stimulationTransition = false
 
     // 数据收集
     private var baselineFeedbackRmssd = 0.0          // 基线期 5min 窗口 RMSSD（实时更新）
     private var interventionFeedbackRmssd = 0.0      // 干预期 5min 窗口 RMSSD（实时更新）
     private val segmentRecords = mutableListOf<SegmentRecord>()
+    private val segmentRoles = linkedSetOf<StimulationRole>()
     private val timeSeriesData = mutableListOf<TimeSeriesPoint>()
 
     // 参数变更记录
@@ -91,16 +95,9 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     // --- 刺激参数预设 ---
     companion object {
         private const val TAG = "ExperimentFragment"
-        private val STIM_PARAMS = listOf(
-            StimParam(freq = 25, pulseWidth = 500, currentIntensity = 0, mode = StimMode.TONIC, durationMinutes = 21, blockOnTime = 50, blockOffTime = 10),
-            StimParam(freq = 50, pulseWidth = 500, currentIntensity = 0, mode = StimMode.TONIC, durationMinutes = 21, blockOnTime = 50, blockOffTime = 10),
-            StimParam(burstFreq = 25, freq = 1000, pulseWidth = 500, currentIntensity = 0, mode = StimMode.BURST, durationMinutes = 21, blockOnTime = 50, blockOffTime = 10)
-        )
-        private val PARAM_LABELS = listOf("A", "B", "C")
         private const val BASELINE_DURATION_SEC = 5 * 60
         private const val INTERVENTION_DURATION_SEC = 20 * 60
         private const val SEGMENT_DURATION_SEC = 5 * 60
-        private const val RMSSD_THRESHOLD_RATIO = 1.2
     }
 
     enum class ExperimentPhase {
@@ -114,7 +111,11 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         val avgRmssd: Double,
         val paramLabel: String,
         val paramFreq: Int,
-        val paramPulseWidth: Int
+        val paramPulseWidth: Int,
+        val deviceAddress: String,
+        val deviceSn: String,
+        val modeId: Int?,
+        val intensity: Int?
     )
 
     data class TimeSeriesPoint(
@@ -134,6 +135,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         super.onViewCreated(view, savedInstanceState)
         initView(view)
         initEvent()
+        view.findViewById<com.example.platform.sj01.Sj01SessionControls>(R.id.sj01_session_controls).bind(viewLifecycleOwner, mainActivity)
         subscribeData()
     }
 
@@ -157,6 +159,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         btnStart = view.findViewById(R.id.btn_start)
         btnStop = view.findViewById(R.id.btn_stop)
         btnReturn = view.findViewById(R.id.btn_return)
+        currentRole = mainActivity.stimulationDevices.state.value.selectedRole
         updateParamHighlight()
     }
 
@@ -167,12 +170,27 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             stopExperiment()
             parentFragmentManager.popBackStack()
         }
-        currentView.onIntensityChangeListener = { intensityMa ->
-            // 使用当前阶段的参数预设 + UI电流值，通过完整参数命令调整
-            val currentParam = STIM_PARAMS[currentParamIndex].copy(
-                currentIntensity = (intensityMa * 10).toInt()
-            )
-            mainActivity.tvnsController.updateParameters(currentParam)
+        currentView.onIntensityChangeListener = { level ->
+            mainActivity.tvnsController.updateIntensity(level.toInt())
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainActivity.stimulationDevices.state.collect { state ->
+                    currentView.isEnabled = currentPhase == ExperimentPhase.INTERVENTION && state.selected.ready && !state.busy
+                    state.selected.status?.let { currentView.setIntensity(it.intensity.toFloat()) }
+                    if (currentPhase == ExperimentPhase.INTERVENTION && !stimulationTransition && !state.busy) {
+                        if (!state.selected.ready || state.selected.status?.state == TherapyState.IDLE) {
+                            stopExperiment()
+                            Toast.makeText(requireContext(), "刺激已结束或状态未知，实验已中止，请核对设备", Toast.LENGTH_LONG).show()
+                        } else if (state.selectedRole != currentRole) {
+                            paramChangeRecords.add(ParamChangeRecord(System.currentTimeMillis(), currentRole.label, state.selectedRole.label))
+                            currentRole = state.selectedRole
+                            segmentRoles += currentRole
+                            updateParamHighlight()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -207,6 +225,12 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     // ==================== 实验控制 ====================
 
     private fun startExperiment() {
+        val devices = mainActivity.stimulationDevices.state.value
+        if (devices.busy || !devices.selected.ready || devices.selected.selectedMode == null ||
+            devices.devices.filter { it.address != null }.any { !it.ready || it.status?.state != TherapyState.IDLE }) {
+            Toast.makeText(requireContext(), "请先连接选中的设备、选择模式，并确认已绑定设备全部待机", Toast.LENGTH_LONG).show()
+            return
+        }
         if (currentPhase != ExperimentPhase.IDLE) return
 
         // 重置状态
@@ -248,10 +272,11 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     private fun resetState() {
         elapsedSeconds = 0
         rBase = 0.0
-        currentParamIndex = 0
+        currentRole = mainActivity.stimulationDevices.state.value.selectedRole
         baselineFeedbackRmssd = 0.0
         interventionFeedbackRmssd = 0.0
         segmentRecords.clear()
+        segmentRoles.clear()
         timeSeriesData.clear()
         paramChangeRecords.clear()
         experimentStartTime = 0
@@ -271,6 +296,8 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         timerJob = viewLifecycleOwner.lifecycleScope.launch {
             while (true) {
                 delay(1000)
+                if (currentPhase == ExperimentPhase.INTERVENTION &&
+                    mainActivity.stimulationDevices.state.value.selected.status?.state != TherapyState.RUNNING) continue
                 elapsedSeconds++
                 updateTimerDisplay()
                 checkPhaseTransition()
@@ -293,7 +320,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
 
     // ==================== 阶段转换 ====================
 
-    private fun checkPhaseTransition() {
+    private suspend fun checkPhaseTransition() {
         when (currentPhase) {
             ExperimentPhase.PRE_BASELINE -> {
                 if (elapsedSeconds >= BASELINE_DURATION_SEC) {
@@ -305,7 +332,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
                 // 每5min检查一次
                 if (elapsedSeconds > 0 && elapsedSeconds % SEGMENT_DURATION_SEC == 0) {
                     val segmentIndex = elapsedSeconds / SEGMENT_DURATION_SEC
-                    recordAndCheckSegment(segmentIndex)
+                    recordSegment(segmentIndex)
                 }
                 if (elapsedSeconds >= INTERVENTION_DURATION_SEC) {
                     transitionToPostBaseline()
@@ -326,11 +353,12 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         Log.i(TAG, "R_base 计算: $rBase ms (5min窗口RMSSD)")
     }
 
-    private fun transitionToIntervention() {
+    private suspend fun transitionToIntervention() {
+        stimulationTransition = true
         currentPhase = ExperimentPhase.INTERVENTION
         elapsedSeconds = 0
         interventionStartTime = System.currentTimeMillis()
-        currentParamIndex = 0
+        currentRole = mainActivity.stimulationDevices.state.value.selectedRole
         interventionFeedbackRmssd = 0.0
 
         // 切换仓库到干预子阶段
@@ -338,30 +366,32 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         // 清除旧数据缓冲，确保5min RMSSD只包含干预数据
         viewModel.repository.clearData()
 
-        // 启动刺激参数A
-        val param = STIM_PARAMS[0].copy(
-            currentIntensity = (currentView.getIntensity() * 10).toInt()
-        )
-        mainActivity.tvnsController.start(param)
+        if (!mainActivity.tvnsController.startRole(currentRole).await()) {
+            stimulationTransition = false
+            stopExperiment(); return
+        }
+        stimulationTransition = false
+        segmentRoles += currentRole
 
         updatePhaseDisplay()
         updateParamHighlight()
         paramChangeRecords.add(ParamChangeRecord(
             timestamp = System.currentTimeMillis(),
             fromParam = "无",
-            toParam = "A"
+            toParam = currentRole.label
         ))
-        Log.i(TAG, "进入干预阶段，初始参数: A (25Hz/500μs)")
+        Log.i(TAG, "进入干预阶段，初始调控: ${currentRole.label}")
     }
 
-    private fun recordAndCheckSegment(segmentIndex: Int) {
+    private suspend fun recordSegment(segmentIndex: Int) {
         // 直接使用5min滑动窗口RMSSD作为段指标
         val segmentRmssd = interventionFeedbackRmssd
 
         val startSec = (segmentIndex - 1) * SEGMENT_DURATION_SEC
         val endSec = segmentIndex * SEGMENT_DURATION_SEC
-        val currentLabel = PARAM_LABELS[currentParamIndex]
-        val currentParam = STIM_PARAMS[currentParamIndex]
+        val currentLabel = currentRole.label
+        val deviceState = mainActivity.stimulationDevices.state.value.devices.first { it.role == currentRole }
+        val actualMode = deviceState.modes.firstOrNull { it.id == deviceState.selectedMode }
 
         // 记录段数据
         segmentRecords.add(SegmentRecord(
@@ -369,48 +399,34 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             startTimeSec = startSec,
             endTimeSec = endSec,
             avgRmssd = segmentRmssd,
-            paramLabel = currentLabel,
-            paramFreq = currentParam.freq,
-            paramPulseWidth = currentParam.pulseWidth
+            paramLabel = (segmentRoles + currentRole).joinToString(" / ") { it.label },
+            paramFreq = actualMode?.parameters?.get("freq")?.toInt() ?: 0,
+            paramPulseWidth = actualMode?.parameters?.get("pw")?.toInt() ?: 0,
+            deviceAddress = deviceState.address ?: "未知",
+            deviceSn = deviceState.sn ?: "暂不可用",
+            modeId = deviceState.status?.modeId,
+            intensity = deviceState.status?.intensity
         ))
 
-        Log.i(TAG, "第${segmentIndex}段记录: RMSSD=${String.format("%.2f", segmentRmssd)}ms, 参数=$currentLabel, R_base=${String.format("%.2f", rBase)}, 阈值=${String.format("%.2f", RMSSD_THRESHOLD_RATIO * rBase)}")
+        Log.i(TAG, "第${segmentIndex}段记录: RMSSD=${String.format("%.2f", segmentRmssd)}ms, 参数=$currentLabel, R_base=${String.format("%.2f", rBase)}")
 
-        // 判断是否切换参数：参数未起效（RMSSD未超过1.1倍基线）时才切换
-        if (rBase > 0 && segmentRmssd <= RMSSD_THRESHOLD_RATIO * rBase) {
-            // RMSSD ≤ 1.2 * R_base，当前参数未起效，切换到下一个参数
-            val oldIndex = currentParamIndex
-            currentParamIndex = (currentParamIndex + 1) % STIM_PARAMS.size
-            val oldLabel = PARAM_LABELS[oldIndex]
-            val newLabel = PARAM_LABELS[currentParamIndex]
-            val newParam = STIM_PARAMS[currentParamIndex].copy(
-                currentIntensity = (currentView.getIntensity() * 10).toInt()
-            )
-            mainActivity.tvnsController.updateParameters(newParam)
-            paramChangeRecords.add(ParamChangeRecord(
-                timestamp = System.currentTimeMillis(),
-                fromParam = oldLabel,
-                toParam = newLabel
-            ))
-            updateParamHighlight()
-            Log.i(TAG, "参数切换: $oldLabel -> $newLabel (RMSSD=${String.format("%.2f", segmentRmssd)} ≤ ${String.format("%.2f", RMSSD_THRESHOLD_RATIO * rBase)}, 未起效)")
-        } else if (rBase > 0) {
-            Log.i(TAG, "参数不变: $currentLabel (RMSSD=${String.format("%.2f", segmentRmssd)} > ${String.format("%.2f", RMSSD_THRESHOLD_RATIO * rBase)}, 已起效)")
-        } else {
-            Log.i(TAG, "参数不变: $currentLabel (R_base=0, 无法判断)")
-        }
+        // No built-in nerve order. A segment records the actual target; switching is explicit.
+        Log.i(TAG, "本段调控=$currentLabel，RMSSD=$segmentRmssd；不自动切换神经目标")
 
         // 重置干预窗口RMSSD，准备下一段
         interventionFeedbackRmssd = 0.0
+        segmentRoles.clear(); segmentRoles += currentRole
         updateSegmentLog()
     }
 
-    private fun transitionToPostBaseline() {
+    private suspend fun transitionToPostBaseline() {
         currentPhase = ExperimentPhase.POST_BASELINE
         elapsedSeconds = 0
 
         // 停止刺激
-        mainActivity.tvnsController.stop()
+        if (!mainActivity.tvnsController.stop().await()) {
+            stopExperiment(); return
+        }
         // 切换仓库到基线子阶段
         viewModel.repository.switchExperimentPhase(true)
         viewModel.repository.clearData()
@@ -432,7 +448,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         saveExperimentData()
 
         if (isAdded) {
-            Toast.makeText(requireContext(), "实验完成，数据已保存", Toast.LENGTH_LONG).show()
+            Toast.makeText(requireContext(), "研究流程完成，数据已保存", Toast.LENGTH_LONG).show()
         }
         btnStart.isEnabled = true
     }
@@ -456,7 +472,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             else -> return
         }
         val paramLabel = if (currentPhase == ExperimentPhase.INTERVENTION)
-            PARAM_LABELS[currentParamIndex] else "-"
+            currentRole.label else "-"
 
         // 时间序列数据
         timeSeriesData.add(TimeSeriesPoint(now, phaseStr, rmssd, paramLabel))
@@ -484,7 +500,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             ExperimentPhase.PRE_BASELINE -> "干预前基线 (5min)" to "#2E7D32"
             ExperimentPhase.INTERVENTION -> "干预中 (20min)" to "#6750A4"
             ExperimentPhase.POST_BASELINE -> "干预后基线 (5min)" to "#2E7D32"
-            ExperimentPhase.COMPLETE -> "实验完成" to "#1565C0"
+            ExperimentPhase.COMPLETE -> "研究流程完成" to "#1565C0"
         }
         phaseText.text = text
         phaseText.setTextColor(android.graphics.Color.parseColor(color))
@@ -494,13 +510,13 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         val activeStroke = "#C4B5FD"
         val inactiveStroke = "#E2E8F0"
 
-        paramCardA.strokeColor = android.graphics.Color.parseColor(if (currentParamIndex == 0) activeStroke else inactiveStroke)
-        paramCardB.strokeColor = android.graphics.Color.parseColor(if (currentParamIndex == 1) activeStroke else inactiveStroke)
-        paramCardC.strokeColor = android.graphics.Color.parseColor(if (currentParamIndex == 2) activeStroke else inactiveStroke)
+        paramCardA.strokeColor = android.graphics.Color.parseColor(if (currentRole == StimulationRole.TRIGEMINAL) activeStroke else inactiveStroke)
+        paramCardB.strokeColor = android.graphics.Color.parseColor(if (currentRole == StimulationRole.VAGUS) activeStroke else inactiveStroke)
+        paramCardC.strokeColor = android.graphics.Color.parseColor(if (currentRole == StimulationRole.MEDIAN) activeStroke else inactiveStroke)
 
-        paramAIndicator.visibility = if (currentParamIndex == 0 && currentPhase == ExperimentPhase.INTERVENTION) View.VISIBLE else View.INVISIBLE
-        paramBIndicator.visibility = if (currentParamIndex == 1 && currentPhase == ExperimentPhase.INTERVENTION) View.VISIBLE else View.INVISIBLE
-        paramCIndicator.visibility = if (currentParamIndex == 2 && currentPhase == ExperimentPhase.INTERVENTION) View.VISIBLE else View.INVISIBLE
+        paramAIndicator.visibility = if (currentRole == StimulationRole.TRIGEMINAL && currentPhase == ExperimentPhase.INTERVENTION) View.VISIBLE else View.INVISIBLE
+        paramBIndicator.visibility = if (currentRole == StimulationRole.VAGUS && currentPhase == ExperimentPhase.INTERVENTION) View.VISIBLE else View.INVISIBLE
+        paramCIndicator.visibility = if (currentRole == StimulationRole.MEDIAN && currentPhase == ExperimentPhase.INTERVENTION) View.VISIBLE else View.INVISIBLE
     }
 
     private fun updateSegmentLog() {
@@ -530,14 +546,14 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
             val sdfDisplay = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
             val timeStamp = sdf.format(Date())
-            val fileName = "tVNS_Experiment_$timeStamp.txt"
+            val fileName = "PNS_Study_$timeStamp.txt"
 
             val outputStream: OutputStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // Android 10+: 通过 MediaStore 写入公共 Downloads，无需权限
                 val contentValues = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/tVNS")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + getString(R.string.export_folder))
                 }
                 val uri = requireContext().contentResolver.insert(
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues
@@ -546,7 +562,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
                 requireContext().contentResolver.openOutputStream(uri)!!
             } else {
                 // Android 9 及以下：直接写 Downloads/tVNS/
-                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "tVNS")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), getString(R.string.export_folder))
                 if (!dir.exists()) dir.mkdirs()
                 val file = File(dir, fileName)
                 savedFileUri = file.absolutePath
@@ -554,7 +570,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             }
 
             outputStream.bufferedWriter().use { writer ->
-                writer.write("=== tVNS 实验记录 ===\n")
+                writer.write("=== ${getString(R.string.app_name)} · 研究记录 ===\n")
                 writer.write("日期: ${sdfDisplay.format(Date(experimentStartTime))}\n\n")
 
                 writer.write("--- 基线信息 ---\n")
@@ -574,7 +590,8 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
                     val endSec = record.endTimeSec % 60
                     writer.write("第${record.index}段 (${String.format("%d:%02d-%d:%02d", startMin, startSec, endMin, endSec)}): ")
                     writer.write("RMSSD=${String.format("%.2f", record.avgRmssd)}ms, ")
-                    writer.write("参数${record.paramLabel}(${record.paramFreq}Hz/${record.paramPulseWidth}μs)\n")
+                    writer.write("本段目标=${record.paramLabel}, 段末参数=${record.paramFreq}Hz/${record.paramPulseWidth}μs, ")
+                    writer.write("设备=${record.deviceAddress}, SN=${record.deviceSn}, 模式=${record.modeId}, 段末档位=${record.intensity}\n")
                 }
                 writer.write("\n")
 

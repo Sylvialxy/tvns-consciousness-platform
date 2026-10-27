@@ -26,6 +26,7 @@ class StimParamView @JvmOverloads constructor(
     private val toggleMode: MaterialButtonToggleGroup
     private val layoutBurstOptions: LinearLayout
     private val etBurstFreq: TextInputEditText
+    private val etBurstCycles: TextInputEditText
     private val etOnTime: TextInputEditText // 对应 BlockOnTime
     private val etOffTime: TextInputEditText // 对应 BlockOffTime
 
@@ -40,6 +41,7 @@ class StimParamView @JvmOverloads constructor(
         toggleMode = findViewById(R.id.toggle_mode)
         layoutBurstOptions = findViewById(R.id.layout_burst_options)
         etBurstFreq = findViewById(R.id.et_burst_freq)
+        etBurstCycles = findViewById(R.id.et_burst_cycles)
         etOnTime = findViewById(R.id.et_on_time)
         etOffTime = findViewById(R.id.et_off_time)
 
@@ -109,16 +111,22 @@ class StimParamView @JvmOverloads constructor(
         if (isBurstSelected) {
             val burstFreqStr = etBurstFreq.text.toString()
             if (burstFreqStr.isEmpty()) return null
-            // 新版 StimParam 中 burstFreq 是 Float 类型 (例如 0.5Hz)
-            burstFreq = (burstFreqStr.toFloatOrNull() ?: return null).toInt()
+            burstFreq = burstFreqStr.toIntOrNull() ?: return null
         }
 
         // 4. 构建对象
+        val cycles = if (isBurstSelected) etBurstCycles.text.toString().toIntOrNull() ?: return null else 0
+        val values = mapOf("type" to if (isBurstSelected) 1.0 else 0.0,
+            "freq" to freq.toDouble(), "pw" to width.toDouble(), "bn" to cycles.toDouble(),
+            "bfreq" to burstFreq.toDouble(), "on" to blockOn * 1000000.0, "off" to blockOff * 1000000.0)
+        try { com.example.platform.sj01.Sj01ModeValidation.validate(values, 20) }
+        catch (error: IllegalArgumentException) { etFreq.error = error.message ?: "参数组合超出设备范围"; return null }
         return StimParam(
             freq = freq,
             pulseWidth = width,
             mode = if (isBurstSelected) StimMode.BURST else StimMode.TONIC,
             burstFreq = burstFreq,
+            burstCycles = cycles,
             blockOnTime = blockOn,   // UI 的 OnTime 映射为宏观 BlockOn
             blockOffTime = blockOff, // UI 的 OffTime 映射为宏观 BlockOff
             // 以下参数 UI 未提供输入，使用默认值或由外部逻辑后续设置
@@ -135,6 +143,7 @@ class StimParamView @JvmOverloads constructor(
         etWidth.setText(params.pulseWidth.toString())
         etOnTime.setText(params.blockOnTime.toString())
         etOffTime.setText(params.blockOffTime.toString())
+        etBurstCycles.setText(params.burstCycles.toString())
 
         if (params.mode == StimMode.BURST) {
             toggleMode.check(R.id.btn_mode_burst)
@@ -157,6 +166,7 @@ class StimParamView @JvmOverloads constructor(
         etOnTime.isEnabled = editable
         etOffTime.isEnabled = editable
         etBurstFreq.isEnabled = editable
+        etBurstCycles.isEnabled = editable
 
         for (i in 0 until toggleMode.childCount) {
             toggleMode.getChildAt(i).isEnabled = editable

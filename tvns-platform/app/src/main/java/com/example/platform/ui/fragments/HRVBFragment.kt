@@ -117,10 +117,7 @@ class HRVBFragment : Fragment() {
     override fun onStart() {
         super.onStart()
         mediaPlayer?.start()
-        // 5分钟后自动切换到 tVNS 模式
-        handler.postDelayed({
-            mainActivity.onModeChanged(AppMode.tVNS)
-        }, 5 * 60 * 1000)
+
     }
 
     private fun initView(view: View) {

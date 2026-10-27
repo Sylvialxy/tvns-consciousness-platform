@@ -21,7 +21,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="策略配置"
+                android:text="刺激方案配置"
                 android:textColor="#1A1C1E"
                 android:textSize="22sp"
                 android:textStyle="bold" />
@@ -66,7 +66,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="选择干预模式"
+                    android:text="选择控制策略（研究用途）"
                     android:textColor="#1D2939"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -109,21 +109,21 @@
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="状态阈值" />
+                        android:text="RMSSD 阈值" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_trend"
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="趋势跟踪" />
+                        android:text="RMSSD 趋势" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_bayes"
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="最优预测" />
+                        android:text="研究性参数搜索" />
 
                 </com.google.android.material.chip.ChipGroup>
             </HorizontalScrollView>
@@ -255,7 +255,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginBottom="8dp"
-                            android:text="个体化基线范围设置"
+                            android:text="HRV 基线参考范围"
                             android:textColor="#6750A4"
                             android:textStyle="bold" />
 
@@ -302,13 +302,13 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="12dp"
-                    app:blockTitle="增强型参数" />
+                    app:blockTitle="参数组 A" />
 
                 <com.example.platform.ui.widgets.StimParamView
                     android:id="@+id/param_view_maintenance"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:blockTitle="维持型参数" />
+                    app:blockTitle="参数组 B" />
             </LinearLayout>
 
             <LinearLayout

@@ -19,7 +19,7 @@
             android:layout_height="?attr/actionBarSize"
             android:background="@color/medical_blue"
             app:navigationIcon="@drawable/ic_arrow_back_white_24dp"
-            app:title="自适应反馈的 tVNS 干预系统"
+            app:title="@string/app_name"
             app:titleTextColor="@color/white" />
     </com.google.android.material.appbar.AppBarLayout>
 

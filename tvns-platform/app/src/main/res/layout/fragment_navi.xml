@@ -30,7 +30,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="腕带 ECG 采集与 tVNS 刺激"
+                    android:text="@string/app_scope"
                     android:textColor="#1E293B"
                     android:textSize="20sp"
                     android:textStyle="bold" />
@@ -38,7 +38,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="开始前请先连接腕带和刺激设备，并确认刺激策略。"
+                    android:text="操作前核对患者、刺激靶点及方案，确认采集与刺激设备状态。"
                     android:textColor="#64748B"
                     android:textSize="14sp" />
             </LinearLayout>
@@ -49,7 +49,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
             android:layout_marginBottom="10dp"
-            android:text="实验准备"
+            android:text="操作准备"
             android:textColor="#334155"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -93,7 +93,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="腕带与刺激器"
+                        android:text="ECG / EEG 与三靶点刺激设备"
                         android:textColor="#E0F2F1"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -120,13 +120,13 @@
                     <ImageView
                         android:layout_width="40dp"
                         android:layout_height="40dp"
-                        android:contentDescription="刺激策略"
+                        android:contentDescription="刺激方案"
                         android:src="@drawable/setting_icon" />
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="刺激策略"
+                        android:text="刺激方案"
                         android:textColor="@color/white"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -134,7 +134,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="参数与控制方式"
+                        android:text="靶点、参数与研究策略"
                         android:textColor="#E8F5E9"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -146,7 +146,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
             android:layout_marginBottom="10dp"
-            android:text="常规流程"
+            android:text="监测与调控"
             android:textColor="#334155"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -182,7 +182,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="① 基线采集"
+                        android:text="基线监测"
                         android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
@@ -190,7 +190,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="建立个体 RMSSD 基线"
+                        android:text="采集 ECG，记录个体 HRV 基线"
                         android:textColor="#EDE9FE"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -217,13 +217,13 @@
                     <ImageView
                         android:layout_width="36dp"
                         android:layout_height="36dp"
-                        android:contentDescription="tVNS 干预"
+                        android:contentDescription="三靶点调控"
                         android:src="@drawable/intervenue_icon" />
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="② tVNS 干预"
+                        android:text="外周神经刺激"
                         android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
@@ -231,7 +231,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="按已配置策略运行"
+                        android:text="三叉 / 迷走 / 正中 · 自由选择与切换"
                         android:textColor="#EDE9FE"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -258,7 +258,7 @@
                 <ImageView
                     android:layout_width="42dp"
                     android:layout_height="42dp"
-                    android:contentDescription="自适应刺激实验"
+                    android:contentDescription="刺激与监测研究"
                     android:src="@drawable/intervenue_icon" />
                 <LinearLayout
                     android:layout_width="0dp"
@@ -269,7 +269,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="自适应刺激实验"
+                        android:text="刺激与监测研究"
                         android:textColor="@color/white"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -306,7 +306,7 @@
                 <ImageView
                     android:layout_width="36dp"
                     android:layout_height="36dp"
-                    android:contentDescription="治疗记录"
+                    android:contentDescription="采集记录"
                     android:src="@drawable/ecg_wave"
                     app:tint="#475569" />
                 <LinearLayout
@@ -318,7 +318,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="治疗记录"
+                        android:text="采集记录"
                         android:textColor="#1E293B"
                         android:textSize="17sp"
                         android:textStyle="bold" />
@@ -326,7 +326,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="查看、导出或删除历史采集数据"
+                        android:text="查看、导出 ECG 与采集事件"
                         android:textColor="#64748B"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -338,7 +338,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
             android:layout_marginBottom="10dp"
-            android:text="辅助功能"
+            android:text="辅助研究工具"
             android:textColor="#334155"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -361,7 +361,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="HRV 反馈训练"
+                    android:text="呼吸反馈演示"
                     android:textColor="@color/white"
                     android:textSize="17sp"
                     android:textStyle="bold" />
@@ -369,7 +369,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
-                    android:text="呼吸与心率变异性反馈"
+                    android:text="主动配合演示，不用于意识状态评估"
                     android:textColor="#ECFEFF"
                     android:textSize="12sp" />
             </LinearLayout>

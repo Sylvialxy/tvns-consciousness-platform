@@ -102,50 +102,12 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <com.google.android.material.card.MaterialCardView android:id="@+id/device2_layout"
+        <com.google.android.material.card.MaterialCardView android:id="@+id/stimulation_layout"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            app:cardBackgroundColor="@color/device_card_tvns_background"
-            app:cardCornerRadius="12dp" app:cardElevation="2dp"
-            app:strokeColor="#D8D0C4" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:gravity="center_vertical" android:orientation="horizontal" android:padding="14dp">
-                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:orientation="vertical">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="tVNS 刺激设备（SPP）" android:textColor="@color/text_primary"
-                        android:textSize="17sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/device2_state" android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
-                        android:paddingVertical="4dp" android:text="设备离线" android:textColor="@color/white" />
-                    <TextView android:id="@+id/device2_connected_text" android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_status_tag_offline" android:paddingHorizontal="10dp"
-                        android:paddingVertical="4dp" android:text="未连接" android:textColor="@color/white" />
-                </LinearLayout>
-                <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:gravity="center" android:orientation="vertical">
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_connect_device2"
-                        style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="140dp"
-                        android:layout_height="wrap_content" android:text="连接刺激器"
-                        android:textColor="@color/dark_purple" app:strokeColor="@color/md_theme_primary" />
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="输出通道" android:textSize="13sp" />
-                    <com.google.android.material.chip.ChipGroup android:id="@+id/channel_chip_group"
-                        android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        app:selectionRequired="true" app:singleSelection="true">
-                        <com.google.android.material.chip.Chip android:id="@+id/chip_channel_1"
-                            style="@style/Widget.MaterialComponents.Chip.Choice" android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" android:checked="true" android:text="CH1" />
-                        <com.google.android.material.chip.Chip android:id="@+id/chip_channel_2"
-                            style="@style/Widget.MaterialComponents.Chip.Choice" android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" android:text="CH2" />
-                        <com.google.android.material.chip.Chip android:id="@+id/chip_channel_3"
-                            style="@style/Widget.MaterialComponents.Chip.Choice" android:layout_width="wrap_content"
-                            android:layout_height="wrap_content" android:text="CH3" />
-                    </com.google.android.material.chip.ChipGroup>
-                </LinearLayout>
-            </LinearLayout>
+            app:cardBackgroundColor="@color/device_card_ecg_background" app:cardCornerRadius="12dp"
+            app:cardElevation="2dp" app:strokeColor="#CDD5DF" app:strokeWidth="1dp">
+            <com.example.platform.sj01.Sj01ControlPanel android:id="@+id/sj01_panel"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>
