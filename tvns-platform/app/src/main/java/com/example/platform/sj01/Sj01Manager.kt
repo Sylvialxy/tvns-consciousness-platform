@@ -5,6 +5,9 @@ import android.bluetooth.BluetoothDevice
 import android.content.Context
 import com.example.platform.tvns.StimMode
 import com.example.platform.tvns.StimParam
+import com.example.platform.plan.PlanStage
+import com.example.platform.plan.StimulationPlan
+import com.example.platform.plan.StudyGroup
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,7 +18,7 @@ data class Sj01DeviceState(val role: StimulationRole, val address: String?, val 
     val desiredIntensity: Int, val ready: Boolean, val message: String, val status: Sj01Status?,
     val modes: List<Sj01Mode>, val sn: String?, val mtu: Int)
 data class Sj01UiState(val selectedRole: StimulationRole, val devices: List<Sj01DeviceState>,
-    val busy: Boolean = false, val message: String = "请分别绑定三叉、迷走、正中设备") {
+    val busy: Boolean = false, val controlOwner: String? = null, val emergencyRevision: Long = 0, val message: String = "请分别绑定三叉、迷走、正中设备") {
     val selected get() = devices.first { it.role == selectedRole }
 }
 
@@ -31,6 +34,9 @@ class Sj01Manager private constructor(context: Context) {
     private val levels = StimulationRole.values().associateWith { 0 }.toMutableMap()
     private var selected = runCatching { StimulationRole.valueOf(prefs.getString("selected", "VAGUS")!!) }.getOrDefault(StimulationRole.VAGUS)
     private var activeOperations = 0
+    private var controlOwner: String? = null
+    private var emergencyRevision = 0L
+    private var manualAuditSequence = 0L
     private var message = "请分别绑定三叉、迷走、正中设备"
     private val operationLock = Mutex()
     private var faultHandling = false
@@ -59,7 +65,7 @@ class Sj01Manager private constructor(context: Context) {
         Sj01DeviceState(role, addresses[role], modes[role], levels.getValue(role), client?.fresh == true,
             client?.message ?: if (addresses[role] == null) "未绑定" else "未连接，设备状态未知",
             client?.latestStatus?.takeIf { client.fresh }, client?.modes ?: emptyList(), client?.sn, client?.mtu ?: 23)
-    }, activeOperations > 0, message)
+    }, activeOperations > 0, controlOwner, emergencyRevision, message)
     private fun publish() { mutableState.value = snapshot() }
     private fun changed() {
         publish()
@@ -69,17 +75,28 @@ class Sj01Manager private constructor(context: Context) {
             scope.launch { stop.await(); message = "检测到多个设备有活动会话，已发送停止；请核对各设备状态"; faultHandling = false; publish() }
         }
     }
-    private fun operation(label: String, allowAfterStop: Boolean = false, urgent: Boolean = false, block: suspend () -> Unit): Deferred<Boolean> {
+    private fun operation(label: String, allowAfterStop: Boolean = false, urgent: Boolean = false, owner: String? = null, readOnly: Boolean = false, block: suspend () -> Unit): Deferred<Boolean> {
         val epoch = coordinator.generation
         val action: suspend () -> Boolean = action@{
             if (!allowAfterStop && epoch != coordinator.generation) return@action false
             activeOperations++; message = "$label…"; publish()
-            try { block(); message = "$label：设备已确认"; true }
-            catch (error: Exception) { message = "${label}失败：${error.message ?: "通信超时"}"; false }
+            try {
+                check(urgent || readOnly || controlOwner == null || controlOwner == owner) { "方案执行期间请先结束方案再手动操作" }
+                block(); message = "$label：设备已确认"; audit(label, true, owner); true }
+            catch (error: Exception) { message = "${label}失败：${error.message ?: "通信超时"}"; audit(label, false, owner); false }
             finally { activeOperations--; publish() }
         }
         return scope.async {
             if (urgent) action() else operationLock.withLock { action() }
+        }
+    }
+    private fun audit(label: String, success: Boolean, owner: String?) {
+        if (owner != null || controlOwner != null) return
+        val event = mapOf("utcTime" to java.time.Instant.now().toString(), "sequence" to ++manualAuditSequence,
+            "operation" to label, "success" to success, "deviceSnapshot" to snapshot())
+        scope.launch(Dispatchers.IO) {
+            runCatching { com.example.platform.plan.ControlAudit.append(java.io.File(app.filesDir, "stimulation"), event) }
+                .onFailure { withContext(Dispatchers.Main) { message = "手动调试记录写入失败，请核对存储"; publish() } }
         }
     }
     fun connect(role: StimulationRole, device: BluetoothDevice): Deferred<Boolean> = operation("连接${role.label}设备") {
@@ -120,12 +137,18 @@ class Sj01Manager private constructor(context: Context) {
         client.close("已断开；再次控制前须重连确认状态")
     }
     fun unbind(role: StimulationRole) = operation("解除${role.label}设备绑定") {
-        val client = client(role)
-        check(client.status().state == TherapyState.IDLE) { "请先停止疗程再解除绑定" }
+        val client = clients[role]
+        // If the link is healthy, verify the device is idle before removing it.
+        // If the link is lost, there is no trustworthy status to query; allow the
+        // operator to clear the stale local binding, then require a fresh bind for
+        // any further operation.
+        if (client?.ready == true) {
+            check(client.status().state == TherapyState.IDLE) { "请先停止疗程再解除绑定" }
+        }
         addresses[role] = null; modes[role] = null; levels[role] = 0
         prefs.edit().remove("${role.name}.address").remove("${role.name}.mode").apply()
         clients.remove(role)
-        client.close("已解除绑定")
+        client?.close("已解除绑定")
     }
     fun chooseMode(role: StimulationRole, id: Int) = operation("设置${role.label}模式") {
         val client = client(role)
@@ -135,7 +158,10 @@ class Sj01Manager private constructor(context: Context) {
         check(client.status().modeId == id)
         modes[role] = id; prefs.edit().putInt("${role.name}.mode", id).apply()
     }
-    fun refreshModes(role: StimulationRole) = operation("读取${role.label}模式") { client(role).readModes() }
+    fun refreshModes(role: StimulationRole) = operation("读取${role.label}模式", readOnly = true) { client(role).readModes() }
+    fun refreshState(roles: Set<StimulationRole>) = operation("读取方案设备状态", readOnly = true) {
+        roles.forEach { role -> client(role).status(); client(role).readModes() }
+    }
     fun select(role: StimulationRole) = operation("选择${role.label}调控") { coordinator.select(role) }
     fun start(role: StimulationRole = selected, params: StimParam? = null): Deferred<Boolean> = operation("启动${role.label}调控") {
         val client = client(role)
@@ -148,13 +174,14 @@ class Sj01Manager private constructor(context: Context) {
             coordinator.activate(role) { client.saveMode(id, values, params.durationMinutes) }
         } else coordinator.activate(role)
     }
-    fun setIntensity(value: Int, role: StimulationRole = selected) = operation("调整${role.label}档位") {
+    fun setIntensity(value: Int, role: StimulationRole = selected, owner: String? = null) = operation("调整${role.label}档位", owner = owner) {
         coordinator.adjust(role, value); levels[role] = value
     }
-    fun pause(paused: Boolean, role: StimulationRole = selected) = operation(if (paused) "暂停${role.label}" else "恢复${role.label}") {
+    fun pause(paused: Boolean, role: StimulationRole = selected, owner: String? = null) = operation(if (paused) "暂停${role.label}" else "恢复${role.label}", owner = owner) {
         coordinator.pause(role, paused)
     }
-    fun stopAll(): Deferred<Boolean> {
+    fun stopAll(owner: String? = null): Deferred<Boolean> {
+        if (controlOwner != null && controlOwner != owner) emergencyRevision++
         coordinator.invalidate()
         levels.keys.forEach { levels[it] = 0 }
         return operation("停止全部刺激", allowAfterStop = true, urgent = true) { coordinator.stopAll() }
@@ -177,6 +204,41 @@ class Sj01Manager private constructor(context: Context) {
             put("bn", if (param.mode == StimMode.BURST) param.burstCycles.toDouble() else 0.0)
             put("bfreq", if (param.mode == StimMode.BURST) param.burstFreq.toDouble() else 0.0)
             put("on", param.blockOnTime * 1000000.0); put("off", param.blockOffTime * 1000000.0)
+        }
+    }
+    fun claimControl(owner: String) {
+        check(controlOwner == null && activeOperations == 0) { "设备正在执行其他操作" }
+        controlOwner = owner; publish()
+    }
+    fun releaseControl(owner: String) { if (controlOwner == owner) { controlOwner = null; publish() } }
+    fun preflightPlan(plan: StimulationPlan, owner: String) = operation("方案设备校验", owner = owner) {
+        state.value.devices.filter { it.address != null }.forEach { device ->
+            val c = client(device.role)
+            check(c.status().state == TherapyState.IDLE) { "${device.role.label}尚未待机" }
+        }
+        plan.requiredRoles.forEach { client(it).readModes() }
+        plan.stages.filter { it.stimulus != null }.forEach { stage ->
+            val value = stage.stimulus!!
+            val mode = client(value.role).modes.firstOrNull { it.id == value.modeId } ?: error("${value.role.label}模式不存在")
+            check(plan.group == StudyGroup.CUSTOM || mode.flags and 1 == 0) { "正式刺激阶段不能使用SHAM模式" }
+            Sj01ModeValidation.validate(plannedParameters(stage), stage.deviceDurationMinutes)
+        }
+    }
+    fun startPlannedStage(stage: PlanStage, owner: String) = operation("启动方案阶段", owner = owner) {
+        val value = stage.stimulus ?: error("缺少刺激配置")
+        val c = client(value.role)
+        val parameters = plannedParameters(stage)
+        Sj01ModeValidation.validate(parameters, stage.deviceDurationMinutes)
+        modes[value.role] = value.modeId
+        levels[value.role] = value.level
+        coordinator.activate(value.role) { c.saveMode(value.modeId, parameters, stage.deviceDurationMinutes) }
+        prefs.edit().putInt("${value.role.name}.mode", value.modeId).apply()
+    }
+    private fun plannedParameters(stage: PlanStage): Map<String, Double> {
+        val value = stage.stimulus ?: error("缺少刺激配置")
+        val current = client(value.role).modes.firstOrNull { it.id == value.modeId } ?: error("请重新读取设备模式")
+        return current.parameters.filterKeys { it in MODE_FIELDS }.toMutableMap().apply {
+            put("flags", current.flags.toDouble()); putAll(value.parameters())
         }
     }
     private fun client(role: StimulationRole) = clients[role]?.takeIf { it.ready } ?: error("${role.label}设备未就绪")

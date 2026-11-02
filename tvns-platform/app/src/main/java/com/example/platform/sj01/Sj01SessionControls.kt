@@ -18,7 +18,12 @@ import kotlinx.coroutines.launch
 
 /** Targets have no built-in sequence. A switch requires an explicit action. */
 class Sj01SessionControls @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : LinearLayout(context, attrs) {
-    private val status = TextView(context).apply { textSize = 14f; setTextColor(Color.rgb(36, 65, 100)) }
+    private val status = TextView(context).apply {
+        textSize = 13f; setTextColor(Color.rgb(36, 65, 100))
+        maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
+        setOnClickListener { androidx.appcompat.app.AlertDialog.Builder(context).setTitle("手动设备状态")
+            .setMessage(text).setPositiveButton("关闭", null).show() }
+    }
     init { orientation = VERTICAL; addView(status) }
     fun bind(owner: LifecycleOwner, activity: MainActivity) {
         val manager = activity.stimulationDevices
@@ -46,6 +51,22 @@ class Sj01SessionControls @JvmOverloads constructor(context: Context, attrs: Att
             }
         }
         addView(chips)
+        val chooseMode = MaterialButton(context).apply {
+            text = "手动调试 读取并选择设备模式"
+            Sj01ControlStyle.button(this)
+            setOnClickListener {
+                owner.lifecycleScope.launch {
+                    val role = requested
+                    if (manager.refreshModes(role).await()) {
+                        val modes = manager.state.value.devices.first { it.role == role }.modes.filter { it.type in 0..1 }
+                        androidx.appcompat.app.AlertDialog.Builder(context).setTitle("${role.label}手动调试模式")
+                            .setItems(modes.map { it.label }.toTypedArray()) { _, i -> manager.chooseMode(role, modes[i].id) }
+                            .setNegativeButton("取消", null).show()
+                    }
+                }
+            }
+        }
+        addView(chooseMode)
         val actions = LinearLayout(context)
         fun button(label: String, action: () -> Unit) = MaterialButton(context, null,
             com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
@@ -82,7 +103,8 @@ class Sj01SessionControls @JvmOverloads constructor(context: Context, attrs: Att
             val selected = state.selected
             val target = state.devices.first { it.role == requested }
             val allKnown = state.devices.filter { it.address != null }.all { it.ready }
-            chips.isEnabled = !state.busy
+            chooseMode.isEnabled = !state.busy && state.controlOwner == null && target.ready && target.status?.state == TherapyState.IDLE
+            chips.isEnabled = !state.busy && state.controlOwner == null
             for (index in 0 until chips.childCount) chips.getChildAt(index).isEnabled = !state.busy
             start.isEnabled = !state.busy && allKnown && target.ready && target.modes.any { it.id == target.selectedMode } &&
                 target.status?.state == TherapyState.IDLE

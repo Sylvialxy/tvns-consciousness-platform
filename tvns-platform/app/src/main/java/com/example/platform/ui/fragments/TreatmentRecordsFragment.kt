@@ -83,7 +83,7 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
         }
         buttons.addView(MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "导出"
-            setTextColor(android.graphics.Color.parseColor("#4F46E5"))
+            setTextColor(android.graphics.Color.parseColor("#137D87"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(8) }

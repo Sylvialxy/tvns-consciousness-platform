@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:padding="20dp">
+    android:orientation="vertical" android:padding="24dp" android:background="#F2F6FA">
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:text="采集记录" android:textColor="#1E293B"
-        android:textSize="24sp" android:textStyle="bold" />
+        android:text="原始采集记录" android:textColor="#19364A"
+        android:textSize="27sp" android:fontFamily="sans-serif-medium" />
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_marginTop="4dp" android:text="管理腕带 ECG 和采集事件文件"
         android:textColor="#64748B" android:textSize="14sp" />
@@ -24,5 +24,5 @@
         android:visibility="gone"
         android:layout_width="220dp" android:layout_height="56dp"
         android:layout_gravity="center_horizontal" android:layout_marginTop="16dp"
-        android:text="返回" android:textColor="#4F46E5" android:textSize="16sp" />
+        android:text="返回" android:textColor="#137D87" android:textSize="14sp" />
 </LinearLayout>

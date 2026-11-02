@@ -1,7 +1,8 @@
 package com.example.platform.sj01
 
 enum class StimulationRole(val label: String) {
-    TRIGEMINAL("三叉神经"), VAGUS("迷走神经"), MEDIAN("正中神经")
+    /** Display order follows the formal study's primary stimulation target. */
+    MEDIAN("正中神经"), TRIGEMINAL("三叉神经"), VAGUS("迷走神经")
 }
 
 data class Sj01Frame(val command: Int, val data: ByteArray)

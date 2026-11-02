@@ -6,18 +6,16 @@ import android.view.View
 import android.widget.TextView
 import android.widget.LinearLayout
 import android.graphics.Color
-import android.content.res.ColorStateList
-import com.google.android.material.chip.Chip
 import com.example.platform.cateye.CatEyeAcquisitionService
 import com.example.platform.cateye.CatEyeDeviceStatus
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels // 需要 fragment-ktx 依赖
-import androidx.core.content.ContextCompat
 import com.example.platform.R
 import com.example.platform.controller.MainActivity
 import com.example.platform.viewmodel.DeviceViewModel
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.chip.ChipGroup
+import com.example.platform.plan.PlanUi
+import com.example.platform.sj01.Sj01ControlStyle
 
 // 1. 直接在构造函数中传入 layout ID，省去 onCreateView
 class DeviceFragment : Fragment(R.layout.fragment_device) {
@@ -49,12 +47,16 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private lateinit var wristbandEcgStatistics: TextView
     private lateinit var wristbandRecordingStatus: TextView
     private lateinit var catEyeList: LinearLayout
+    private var catEyePage = 0
+    private var catEyePaging: LinearLayout? = null
     private val catEyeRows = linkedMapOf<String, CatEyeRow>()
     private data class CatEyeRow(val root: LinearLayout, val text: TextView,
         val start: MaterialButton, val stop: MaterialButton)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        PlanUi.tabs(view.findViewById(R.id.device_tabs), listOf("刺激设备", "信号采集（可选）"),
+            listOf(view.findViewById(R.id.stimulation_page), view.findViewById(R.id.acquisition_page)))
         initView(view)
         initEvent()
     }
@@ -76,10 +78,13 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         btnStopCatEye = view.findViewById(R.id.btn_stop_cateye)
         catEyeList = view.findViewById(R.id.cateye_device_list)
         catEyeRows.clear()
+        catEyePaging = PlanUi.row(catEyeList.parent as LinearLayout)
+        PlanUi.button(catEyePaging!!, "上一台") { catEyePage--; showCatEyePage() }
+        PlanUi.button(catEyePaging!!, "下一台") { catEyePage++; showCatEyePage() }
 
-        listOf(btnConnectECG, btnConnectCatEye, btnCollect, btnStartCatEye)
-            .forEach { styleDeviceButton(it, "#2456A6") }
-        listOf(btnStopCollect, btnStopCatEye).forEach { styleDeviceButton(it, "#B3261E") }
+        listOf(btnConnectECG, btnConnectCatEye).forEach { Sj01ControlStyle.button(it) }
+        listOf(btnCollect, btnStartCatEye).forEach { Sj01ControlStyle.button(it, Sj01ControlStyle.Tone.START) }
+        listOf(btnStopCollect, btnStopCatEye).forEach { Sj01ControlStyle.button(it, Sj01ControlStyle.Tone.STOP) }
         view.findViewById<com.example.platform.sj01.Sj01ControlPanel>(R.id.sj01_panel)
             .bind(viewLifecycleOwner, mainActivity)
 
@@ -127,7 +132,8 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         viewModel.wristbandEcgStatistics.observe(viewLifecycleOwner) { wristbandEcgStatistics.text = it }
         viewModel.wristbandRecordingStatus.observe(viewLifecycleOwner) { wristbandRecordingStatus.text = it }
         CatEyeAcquisitionService.devices.observe(viewLifecycleOwner) { devices ->
-            btnStartCatEye.isEnabled = devices.any { it.ready && !it.recording }
+            view?.findViewById<View>(R.id.cateye_empty)?.visibility = if (devices.isEmpty()) View.VISIBLE else View.GONE
+            btnStartCatEye.isEnabled = devices.any { it.ready && !it.recording && it.finalized }
             btnStopCatEye.isEnabled = devices.any { it.recording }
             renderCatEyes(devices)
         }
@@ -162,10 +168,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                             marginEnd = (3 * density).toInt()
                         }
                         setPadding((4 * density).toInt(), paddingTop, (4 * density).toInt(), paddingBottom)
-                        styleDeviceButton(this, when (action) {
-                            CatEyeAcquisitionService.START -> "#2456A6"
-                            CatEyeAcquisitionService.STOP -> "#B3261E"
-                            else -> "#475569"
+                        Sj01ControlStyle.button(this, when (action) {
+                            CatEyeAcquisitionService.START -> Sj01ControlStyle.Tone.START
+                            CatEyeAcquisitionService.STOP -> Sj01ControlStyle.Tone.STOP
+                            else -> Sj01ControlStyle.Tone.SECONDARY
                         })
                         setOnClickListener { CatEyeAcquisitionService.command(requireContext(), action, device.address) }
                         actions.addView(this)
@@ -182,27 +188,25 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                 "接收 ${device.packets} 包 · ${device.samples} 点 · 已落盘 ${device.savedSamples} 点\n" +
                 "校验异常 ${device.errors} · 重连 ${device.reconnects} 次 · 无数据 ${device.silenceSeconds} 秒" +
                 if (device.directory.isNotEmpty()) "\n记录：${device.directory.substringAfterLast('/')}" else ""
-            row.start.isEnabled = device.ready && !device.recording
+            row.start.isEnabled = device.ready && !device.recording && device.finalized
             row.stop.isEnabled = device.recording
         }
+        showCatEyePage()
     }
 
-    // Explicit enabled/disabled palettes avoid theme-dependent white text on white backgrounds.
-    private fun styleDeviceButton(button: MaterialButton, activeColor: String) {
-        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
-        val active = Color.parseColor(activeColor)
-        button.apply {
-            backgroundTintList = ColorStateList(states, intArrayOf(Color.parseColor("#E2E8F0"), active))
-            setTextColor(ColorStateList(states, intArrayOf(Color.parseColor("#526174"), Color.WHITE)))
-            strokeColor = ColorStateList(states, intArrayOf(Color.parseColor("#94A3B8"), active))
-            strokeWidth = resources.displayMetrics.density.toInt().coerceAtLeast(1)
-            rippleColor = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
+    private fun showCatEyePage() {
+        catEyePage = catEyePage.coerceIn(0, (catEyeRows.size - 1).coerceAtLeast(0))
+        catEyeRows.values.forEachIndexed { i, row -> row.root.visibility = if (i == catEyePage) View.VISIBLE else View.GONE }
+        catEyePaging?.apply {
+            visibility = if (catEyeRows.size > 1) View.VISIBLE else View.GONE
+            getChildAt(0).isEnabled = catEyePage > 0
+            getChildAt(1).isEnabled = catEyePage < catEyeRows.size - 1
         }
     }
 
     private fun updateStatusTag(view: TextView, active: Boolean, activeText: String, inactiveText: String) {
         view.text = if (active) activeText else inactiveText
-        view.setBackgroundResource(if (active) R.drawable.bg_status_tag_online else R.drawable.bg_status_tag_offline)
-        view.setTextColor(ContextCompat.getColor(requireContext(), R.color.white))
+        view.background = PlanUi.surface(requireContext(), Color.parseColor(if (active) "#E5F3EC" else "#EEF3F7"), 6)
+        view.setTextColor(Color.parseColor(if (active) "#15765D" else "#617587"))
     }
 }

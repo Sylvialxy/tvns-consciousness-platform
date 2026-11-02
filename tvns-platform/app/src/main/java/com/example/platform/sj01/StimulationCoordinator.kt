@@ -67,7 +67,12 @@ class StimulationCoordinator(
                 target.start(id)
                 checkGeneration(expected)
                 val running = target.status()
-                check(running.state == TherapyState.RUNNING && running.modeId == id) { "设备未确认启动" }
+                // Some SJ01 firmware reports IDLE while intensity is exactly 0:
+                // this is the intended no-output titration baseline, not a failed
+                // start. Once the operator raises the physical level, the device
+                // reports RUNNING and the plan monitor adopts that state.
+                check((running.state == TherapyState.RUNNING ||
+                    (level(role) == 0 && running.state == TherapyState.IDLE)) && running.modeId == id) { "设备未确认启动" }
                 target.setIntensity(level(role))
                 checkGeneration(expected)
                 check(target.status().intensity == level(role)) { "档位未确认" }

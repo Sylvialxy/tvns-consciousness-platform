@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -57,6 +58,7 @@
         android:name=".MyApplication"
         tools:ignore="UniquePermission">
 
+        <service android:name=".plan.PlanExecutionService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".sj01.Sj01ConnectionService"
             android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service android:name=".cateye.CatEyeAcquisitionService"

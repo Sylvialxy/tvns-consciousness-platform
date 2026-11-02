@@ -9,11 +9,12 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.example.balance"
+        // An isolated UI-preview install never shares bindings or files with the device-control app.
+        applicationId project.hasProperty('uiPreview') ? "com.example.balance.preview" : "com.example.balance"
         minSdk 31
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 3
+        versionName "1.2"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         

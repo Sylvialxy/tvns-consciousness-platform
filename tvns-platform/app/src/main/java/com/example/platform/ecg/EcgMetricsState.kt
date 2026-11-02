@@ -2,6 +2,7 @@ package com.example.platform.ecg
 
 // 统计指标数据 (给 HRVBFragment, TVNSFragment)
 data class EcgMetricsState(
+    val computedAtMs: Long = System.currentTimeMillis(),
     val heartRate: Double = 0.0,
     val coherence: Double = 0.0,
     val rmssd: Double = 0.0,

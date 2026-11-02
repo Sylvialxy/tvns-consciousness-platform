@@ -12,6 +12,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import com.example.platform.controller.MainActivity
 import java.io.File
 import java.util.UUID
@@ -24,8 +27,12 @@ data class CatEyeDeviceStatus(
     val address: String, val name: String, val state: String,
     val ready: Boolean, val recording: Boolean, val packets: Long,
     val samples: Long, val savedSamples: Long, val errors: Long,
-    val reconnects: Int, val silenceSeconds: Long, val directory: String
+    val reconnects: Int, val silenceSeconds: Long, val directory: String,
+    val finalized: Boolean
 )
+
+/** Display-only stream. Disk recording uses its own ordered queue and never reads this flow. */
+data class CatEyeWaveform(val address: String, val samples: ShortArray, val receivedTimeMs: Long)
 
 /** The service owns GATTs; Activity recreation must never close a recording. */
 @SuppressLint("MissingPermission", "WakelockTimeout")
@@ -60,6 +67,7 @@ class CatEyeAcquisitionService : Service() {
         // Read/write only on the disk worker, except volatile durable counters.
         var recorder: CatEyeSessionRecorder? = null
         @Volatile var savedSamples = 0L
+        @Volatile var finalized = true
         @Volatile var storageFailed = false
     }
 
@@ -89,7 +97,7 @@ class CatEyeAcquisitionService : Service() {
                     connect(entry)
                 } else if (!existing.ready && !existing.connecting && !existing.recording) connect(existing)
             }
-            START -> selected(address).filter { it.ready && !it.recording }.forEach(::start)
+            START -> selected(address).filter { it.ready && !it.recording && it.finalized }.forEach(::start)
             STOP -> selected(address).forEach { stop(it, "USER_STOP") }
             DISCONNECT -> selected(address).forEach {
                 stop(it, "USER_DISCONNECT")
@@ -127,6 +135,8 @@ class CatEyeAcquisitionService : Service() {
         entry.packets = 0
         entry.samples = 0
         entry.savedSamples = 0
+        entry.finalized = false
+        entry.directory = ""
         entry.errors = 0
         entry.segmentErrors = 0
         entry.reconnects = 0
@@ -168,7 +178,12 @@ class CatEyeAcquisitionService : Service() {
             enqueue(entry, true) {
                 entry.recorder?.let {
                     it.event(reason, "received_samples=$receivedSamples;checksum_errors=$checksumErrors;reconnects=$reconnects")
-                    try { it.close(); entry.savedSamples = it.savedSamples } finally { entry.recorder = null }
+                    try {
+                        it.close()
+                        entry.savedSamples = it.savedSamples
+                        entry.finalized = true
+                        main.post { if (!destroyed) publish() }
+                    } finally { entry.recorder = null }
                 }
             }
         }
@@ -232,6 +247,9 @@ class CatEyeAcquisitionService : Service() {
             entry.attempt = 0
             entry.samples += frame.samples.size
             entry.state = "采集中 · 实时保存"
+            if (waveformStream.subscriptionCount.value > 0) {
+                waveformStream.tryEmit(CatEyeWaveform(entry.address, frame.samples.copyOf(), receivedTimeMs))
+            }
             val elapsed = SystemClock.elapsedRealtimeNanos()
             val segment = entry.segment
             enqueue(entry) { entry.recorder?.frame(frame, receivedTimeMs, elapsed, segment) }
@@ -264,6 +282,8 @@ class CatEyeAcquisitionService : Service() {
         entry.recorder?.let { recorder ->
             runCatching { recorder.event("STORAGE_ERROR", "recording_incomplete"); recorder.close() }
             entry.recorder = null
+            entry.finalized = true
+            main.post { if (!destroyed) publish() }
         }
     }
 
@@ -315,7 +335,8 @@ class CatEyeAcquisitionService : Service() {
         status.value = entries.values.map {
             CatEyeDeviceStatus(it.address, it.name, it.state, it.ready, it.recording,
                 if (it.recording) it.packets else 0, it.samples, it.savedSamples, it.errors, it.reconnects,
-                if (it.recording) (SystemClock.elapsedRealtime() - it.lastData) / 1000 else 0, it.directory)
+                if (it.recording) (SystemClock.elapsedRealtime() - it.lastData) / 1000 else 0, it.directory,
+                it.finalized)
         }
     }
 
@@ -357,6 +378,10 @@ class CatEyeAcquisitionService : Service() {
         const val SHUTDOWN = "cateye.SHUTDOWN"
         private val status = MutableLiveData<List<CatEyeDeviceStatus>>(emptyList())
         val devices: LiveData<List<CatEyeDeviceStatus>> = status
+        private val waveformStream = MutableSharedFlow<CatEyeWaveform>(
+            extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
+        val waveforms: SharedFlow<CatEyeWaveform> = waveformStream
         fun command(context: Context, action: String, address: String? = null) {
             val intent = Intent(context, CatEyeAcquisitionService::class.java).setAction(action)
             if (address != null) intent.putExtra("address", address)

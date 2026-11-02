@@ -167,6 +167,17 @@ class EcgView @JvmOverloads constructor(
         invalidate()
     }
 
+    /** Clear the previous signal when the monitoring source is changed. */
+    fun clearData() {
+        rawDataQueue.clear()
+        displayQueue.clear()
+        fractionalPoints = 0.0
+        resetFilters()
+        adaptiveYMax = 1.0
+        adaptiveYMin = -0.5
+        invalidate()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         lastFrameTime = 0L

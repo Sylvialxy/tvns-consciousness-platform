@@ -23,7 +23,8 @@ import com.example.platform.sj01.StimulationRole
 import com.example.platform.sj01.Sj01DevicePicker
 import com.example.platform.bluetooth.ByteUtil
 import com.example.platform.logic.AppMode
-import com.example.platform.logic.strategy.InterventionManager
+import com.example.platform.plan.PlanExecutionManager
+import com.example.platform.plan.AcquisitionRegistry
 import com.example.platform.tvns.TvnsController
 import com.example.platform.viewmodel.DeviceViewModel
 import com.example.platform.ui.fragments.*
@@ -51,13 +52,10 @@ import java.time.ZoneId
 class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEyeCallback {
     // 管理各个页面
     private val deviceFragment = DeviceFragment()
-    private val presetFragment = PresetFragment()
 
     private val naviFragment = NaviFragment()
     private val hrvbFragment = HRVBFragment()
-    private val tvnsFragment = TVNSFragment()
     private val baseFragment = BaseFragment()
-    private val experimentFragment = ExperimentFragment()
     private val treatmentRecordsFragment = TreatmentRecordsFragment()
 
     // 蓝牙通信客户端
@@ -137,7 +135,7 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
         deviceViewModel = ViewModelProvider(this)[DeviceViewModel::class.java]
         mainViewModel = ViewModelProvider(this)[MainViewModel::class.java]
 
-        mainViewModel.interventionManager = InterventionManager(tvnsController, scope = lifecycleScope,ecgRepository = mainViewModel.repository)
+        PlanExecutionManager.get(this)
         lifecycleScope.launch {
             stimulationDevices.state.collect { state ->
                 deviceViewModel.setDevice2Connected(state.selected.ready)
@@ -190,9 +188,16 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
         loadFragment(deviceFragment)
     }
 
-    fun showPresetFragment() {
-        loadFragment(presetFragment)
+    fun showPresetFragment(deviceTest: Boolean = false) {
+        loadFragment(PlanEditorFragment().apply { arguments = Bundle().apply { putBoolean("deviceTest", deviceTest) } })
     }
+
+    fun showExecutionFragment() {
+        mainViewModel.repository.switchMode(AppMode.tVNS)
+        loadFragment(PlanMonitorFragment())
+    }
+    fun showPlanRecordsFragment() { loadFragment(PlanRecordsFragment()) }
+    fun showCatEyeRecordsFragment() { loadFragment(CatEyeRecordsFragment()) }
 
     fun showTreatmentRecordsFragment() {
         loadFragment(treatmentRecordsFragment)
@@ -203,15 +208,15 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
 
         // 【修复】：必须通知数据仓库切换模式，开启数据处理大门
         // 既然你在 onCreate 中用到了 mainViewModel.repository，这里直接调用
-        mainViewModel.repository.switchMode(mode)
+        if (mode != AppMode.IDLE || !PlanExecutionManager.get(this).active) mainViewModel.repository.switchMode(mode)
 
         when (currentMode) {
             AppMode.BASE -> loadFragment(baseFragment)
             AppMode.HRVB -> loadFragment(hrvbFragment)
-            AppMode.tVNS -> loadFragment(tvnsFragment)
-            AppMode.EXPERIMENT -> loadFragment(experimentFragment)
+            AppMode.tVNS -> loadFragment(PlanMonitorFragment())
+            AppMode.EXPERIMENT -> loadFragment(PlanMonitorFragment())
             AppMode.IDLE -> {
-                mainViewModel.repository.switchMode(AppMode.IDLE) // 确保退回空闲
+                if (!PlanExecutionManager.get(this).active) mainViewModel.repository.switchMode(AppMode.IDLE)
             }
         }
     }
@@ -292,7 +297,12 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
             try {
                 deviceViewModel.resetWristbandCollectionStatistics()
                 val files = wristbandRecorder.start()
+                AcquisitionRegistry.ecgSession = files.sessionId
+                AcquisitionRegistry.ecgDirectory = files.ecgFile.parent
+                AcquisitionRegistry.ecgRecording = false
+                AcquisitionRegistry.lastEcgFrameAt = 0
                 if (wristbandClient.startCollection()) {
+                    AcquisitionRegistry.ecgRecording = true
                     wristbandRecorder.writeEvent("COLLECTION_START", "WRISTBAND", "COMMAND_SUBMITTED", "")
                     deviceViewModel.setWristbandRecordingStatus("正在保存：${files.sessionId}")
                     Toast.makeText(this, "开始采集并记录 CSV", Toast.LENGTH_SHORT).show()
@@ -304,6 +314,7 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
                 Toast.makeText(this, "创建采集文件失败", Toast.LENGTH_SHORT).show()
             }
         } else {
+            AcquisitionRegistry.ecgRecording = false
             val commandSubmitted = wristbandClient.stopCollection()
             deviceViewModel.resetWristbandCollectionStatistics()
             val files = wristbandRecorder.stop(if (commandSubmitted) "COMMAND_SUBMITTED" else "COMMAND_REJECTED")
@@ -444,12 +455,13 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
     }
 
     override fun onWristbandStateChanged(state: String, connected: Boolean) {
+        if (!connected) AcquisitionRegistry.ecgRecording = false
         deviceViewModel.setWristbandStatus(state)
         deviceViewModel.setDevice1Connected(connected)
     }
 
     override fun onWristbandReady(device: BluetoothDevice) {
-        deviceViewModel.setDevice1Name(device.name ?: device.address)
+        deviceViewModel.setDevice1Name("${device.name ?: "腕带"} · ${device.address}")
         deviceViewModel.setWristbandStatus("腕带已就绪：${device.name ?: device.address}")
     }
 
@@ -469,6 +481,7 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
     }
 
     override fun onWristbandEcgFrame(frame: WristbandEcgFrame, receivedTimeMs: Long) {
+        AcquisitionRegistry.lastEcgFrameAt = android.os.SystemClock.elapsedRealtime()
         mainViewModel.pushWristbandWaveform(frame.millivoltSamples)
         try {
             wristbandRecorder.appendFrame(frame, receivedTimeMs)
@@ -520,6 +533,7 @@ class MainActivity : AppCompatActivity(), BleCallback, WristbandCallback, CatEye
     }
 
     override fun onDestroy() {
+        AcquisitionRegistry.ecgRecording = false
         stimulationPicker?.close()
         wristbandRecorder.close()
         wristbandClient.close()

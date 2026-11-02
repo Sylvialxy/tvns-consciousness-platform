@@ -3,12 +3,13 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/white">
+    android:background="#F2F6FA">
 
     <com.google.android.material.appbar.AppBarLayout
         android:id="@+id/app_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        app:elevation="0dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
@@ -16,8 +17,13 @@
         <com.google.android.material.appbar.MaterialToolbar
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize"
-            android:background="@color/medical_blue"
+            android:layout_height="68dp"
+            android:background="#193C50"
+            app:contentInsetStart="22dp"
+            app:contentInsetEnd="22dp"
+            app:titleTextAppearance="@style/PnsToolbarTitle"
+            app:subtitle="外周神经刺激研究平台"
+            app:subtitleTextColor="#BDD5E1"
             app:navigationIcon="@drawable/ic_arrow_back_white_24dp"
             app:title="@string/app_name"
             app:titleTextColor="@color/white" />
