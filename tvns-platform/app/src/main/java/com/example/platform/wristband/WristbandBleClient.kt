@@ -55,6 +55,7 @@ class WristbandBleClient(
     private var serviceDiscoveryAttempts = 0
 
     fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
+    fun isCollecting(): Boolean = collectionActive
 
     fun searchDevice() {
         if (!isBluetoothEnabled()) {

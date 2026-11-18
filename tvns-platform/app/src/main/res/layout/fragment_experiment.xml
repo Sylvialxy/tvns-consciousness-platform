@@ -424,6 +424,34 @@
                 app:scv_stepSize="0.1"
                 app:scv_title="刺激强度" />
 
+            <TextView
+                android:id="@+id/experiment_planned_level"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="8dp"
+                android:text="滑块显示设备实际档位，调整后等待设备确认" />
+            <TextView
+                android:id="@+id/experiment_device_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="8dp"
+                android:text="SJ01 状态未知" />
+            <TextView
+                android:id="@+id/experiment_operation_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="8dp"
+                android:text="实验先采集 5 分钟基线，再自动启动刺激" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_experiment_stim_test"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="立即联调参数 A（跳过实验计时）" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_experiment_device_config"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="连接 / 配置 SJ01" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 

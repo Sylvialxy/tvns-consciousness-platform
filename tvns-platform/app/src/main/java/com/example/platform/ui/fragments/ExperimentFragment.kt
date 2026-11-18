@@ -75,6 +75,10 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     private var rBase = 0.0
     private var currentParamIndex = 0  // 0=A, 1=B, 2=C
     private var timerJob: Job? = null
+    private var lastWaveformAt = 0L
+    private var selectedLevel = 0
+    private var testActive = false
+    private var collectionWaitJob: Job? = null
 
     // 数据收集
     private var baselineFeedbackRmssd = 0.0          // 基线期 5min 窗口 RMSSD（实时更新）
@@ -135,6 +139,25 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         initView(view)
         initEvent()
         subscribeData()
+        btnStart.text = "开始基线采集"
+        view.findViewById<View>(R.id.btn_experiment_device_config).setOnClickListener {
+            mainActivity.connectVNSDevice()
+        }
+        view.findViewById<View>(R.id.btn_experiment_stim_test).setOnClickListener {
+            if (currentPhase != ExperimentPhase.IDLE) {
+                Toast.makeText(context, "请先停止当前实验，再进行独立刺激联调", Toast.LENGTH_LONG).show()
+            } else if (selectedLevel <= 0) {
+                Toast.makeText(context, "请先选择大于 0 的刺激档位", Toast.LENGTH_LONG).show()
+            } else {
+                androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                    .setTitle("立即联调参数 A")
+                    .setMessage("将以 25 Hz、500 μs、${selectedLevel} 档启动刺激。本次不执行基线及实验计时。")
+                    .setPositiveButton("启动") { _, _ ->
+                        testActive = true
+                        mainActivity.tvnsController.start(STIM_PARAMS[0].copy(currentIntensity = selectedLevel))
+                    }.setNegativeButton("取消", null).show()
+            }
+        }
     }
 
     private fun initView(view: View) {
@@ -168,15 +191,55 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             parentFragmentManager.popBackStack()
         }
         currentView.onIntensityChangeListener = { intensityMa ->
-            // 使用当前阶段的参数预设 + UI电流值，通过完整参数命令调整
-            mainActivity.tvnsController.updateIntensity(intensityMa.toInt())
+            selectedLevel = intensityMa.toInt()
+            if (currentPhase == ExperimentPhase.IDLE || currentPhase == ExperimentPhase.COMPLETE ||
+                currentPhase == ExperimentPhase.INTERVENTION || testActive) {
+                mainActivity.tvnsController.updateIntensity(selectedLevel)
+            }
+            // Until the device confirms the request, display its last actual level.
+            mainActivity.tvnsController.status.value?.let { currentView.setIntensity(it.intensity.toFloat()) }
         }
     }
 
     private fun subscribeData() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainActivity.tvnsController.status.collect { state ->
+                    currentView.isEnabled = state != null &&
+                        currentPhase != ExperimentPhase.PRE_BASELINE && currentPhase != ExperimentPhase.POST_BASELINE
+                    if (state != null) {
+                        currentView.setIntensity(state.intensity.toFloat())
+                        if (currentPhase == ExperimentPhase.IDLE || currentPhase == ExperimentPhase.COMPLETE) {
+                            selectedLevel = state.intensity
+                        }
+                    }
+                    requireView().findViewById<TextView>(R.id.experiment_planned_level).text =
+                        if (currentPhase == ExperimentPhase.PRE_BASELINE || currentPhase == ExperimentPhase.POST_BASELINE)
+                            "基线期不输出刺激 · 干预计划档位 ${selectedLevel} 档"
+                        else "滑块显示设备实际档位，调整后等待设备确认"
+                    requireView().findViewById<TextView>(R.id.experiment_device_status).text =
+                        if (state == null) "SJ01 未就绪，请连接刺激设备" else
+                            "SJ01 ${state.state.label} · 模式 ${state.modeId} · 实际 ${state.intensity} 档 · 剩余 ${state.remainingSeconds} 秒"
+                    if (state == null && currentPhase != ExperimentPhase.IDLE && currentPhase != ExperimentPhase.COMPLETE) {
+                        stopExperiment()
+                    }
+                }
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainActivity.tvnsController.message.collect { message ->
+                    requireView().findViewById<TextView>(R.id.experiment_operation_status).text = message
+                    if (message.contains("失败") && currentPhase == ExperimentPhase.INTERVENTION) {
+                        stopExperiment()
+                    }
+                }
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.liveWaveform.collect { voltageArray ->
+                    if (voltageArray.isNotEmpty()) lastWaveformAt = android.os.SystemClock.elapsedRealtime()
                     ecgView.addDataList(voltageArray.toList())
                 }
             }
@@ -205,9 +268,35 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
 
     private fun startExperiment() {
         if (currentPhase != ExperimentPhase.IDLE) return
+        val state = mainActivity.tvnsController.status.value
+        if (state == null || state.state != com.example.platform.sj01.TherapyState.IDLE || testActive) {
+            Toast.makeText(context, "请连接 SJ01，并先停止已有刺激", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (selectedLevel !in 1..mainActivity.tvnsController.maximumLevel) {
+            Toast.makeText(context, "请先设置有效的非零实验档位", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!mainActivity.ensureExperimentCollection()) return
+        if (lastWaveformAt == 0L || android.os.SystemClock.elapsedRealtime() - lastWaveformAt > 3000) {
+            btnStart.isEnabled = false
+            requireView().findViewById<TextView>(R.id.experiment_operation_status).text = "等待腕表 ECG 数据，收到后开始基线计时"
+            collectionWaitJob = viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    kotlinx.coroutines.withTimeout(10000) {
+                        while (lastWaveformAt == 0L || android.os.SystemClock.elapsedRealtime() - lastWaveformAt > 3000) delay(100)
+                    }
+                    startExperiment()
+                } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                    requireView().findViewById<TextView>(R.id.experiment_operation_status).text = "10 秒内没有收到 ECG，请检查腕表连接和采集"
+                } finally { btnStart.isEnabled = currentPhase == ExperimentPhase.IDLE }
+            }
+            return
+        }
 
         // 重置状态
         resetState()
+        viewModel.repository.clearData()
 
         // 切换到实验模式（基线子阶段）
         viewModel.repository.switchMode(AppMode.EXPERIMENT)
@@ -215,6 +304,10 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
 
         experimentStartTime = System.currentTimeMillis()
         currentPhase = ExperimentPhase.PRE_BASELINE
+        mainActivity.tvnsController.stop()
+        currentView.isEnabled = false
+        requireView().findViewById<TextView>(R.id.experiment_planned_level).text =
+            "基线期不输出刺激 · 干预计划档位 ${selectedLevel} 档"
         updatePhaseDisplay()
 
         // 启动计时器
@@ -223,6 +316,12 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     }
 
     private fun stopExperiment() {
+        collectionWaitJob?.cancel()
+        collectionWaitJob = null
+        if (testActive) {
+            testActive = false
+            mainActivity.tvnsController.stop()
+        }
         timerJob?.cancel()
         timerJob = null
 
@@ -268,6 +367,11 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         timerJob = viewLifecycleOwner.lifecycleScope.launch {
             while (true) {
                 delay(1000)
+                if (android.os.SystemClock.elapsedRealtime() - lastWaveformAt > 5000) {
+                    stopExperiment()
+                    requireView().findViewById<TextView>(R.id.experiment_operation_status).text = "腕表 ECG 已中断，实验已停止，请检查采集"
+                    break
+                }
                 elapsedSeconds++
                 updateTimerDisplay()
                 checkPhaseTransition()
@@ -295,7 +399,11 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             ExperimentPhase.PRE_BASELINE -> {
                 if (elapsedSeconds >= BASELINE_DURATION_SEC) {
                     computeRBase()
-                    transitionToIntervention()
+                    if (rBase.isFinite() && rBase > 0) transitionToIntervention()
+                    else {
+                        stopExperiment()
+                        requireView().findViewById<TextView>(R.id.experiment_operation_status).text = "未取得有效基线 RMSSD，实验已停止，请检查 ECG"
+                    }
                 }
             }
             ExperimentPhase.INTERVENTION -> {
@@ -337,7 +445,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
 
         // 启动刺激参数A
         val param = STIM_PARAMS[0].copy(
-            currentIntensity = currentView.getIntensity().toInt()
+            currentIntensity = selectedLevel
         )
         mainActivity.tvnsController.start(param)
 
@@ -374,6 +482,10 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         Log.i(TAG, "第${segmentIndex}段记录: RMSSD=${String.format("%.2f", segmentRmssd)}ms, 参数=$currentLabel, R_base=${String.format("%.2f", rBase)}, 阈值=${String.format("%.2f", RMSSD_THRESHOLD_RATIO * rBase)}")
 
         // 判断是否切换参数：参数未起效（RMSSD未超过1.1倍基线）时才切换
+        if (segmentIndex >= INTERVENTION_DURATION_SEC / SEGMENT_DURATION_SEC || segmentRmssd <= 0 || !segmentRmssd.isFinite()) {
+            updateSegmentLog()
+            return
+        }
         if (rBase > 0 && segmentRmssd <= RMSSD_THRESHOLD_RATIO * rBase) {
             // RMSSD ≤ 1.2 * R_base，当前参数未起效，切换到下一个参数
             val oldIndex = currentParamIndex
@@ -381,7 +493,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             val oldLabel = PARAM_LABELS[oldIndex]
             val newLabel = PARAM_LABELS[currentParamIndex]
             val newParam = STIM_PARAMS[currentParamIndex].copy(
-                currentIntensity = currentView.getIntensity().toInt()
+                currentIntensity = selectedLevel
             )
             mainActivity.tvnsController.updateParameters(newParam)
             paramChangeRecords.add(ParamChangeRecord(
@@ -476,6 +588,8 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     }
 
     private fun updatePhaseDisplay() {
+        currentView.isEnabled = mainActivity.tvnsController.status.value != null &&
+            currentPhase != ExperimentPhase.PRE_BASELINE && currentPhase != ExperimentPhase.POST_BASELINE
         val (text, color) = when (currentPhase) {
             ExperimentPhase.IDLE -> "等待开始" to "#94A3B8"
             ExperimentPhase.PRE_BASELINE -> "干预前基线 (5min)" to "#2E7D32"
@@ -600,6 +714,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     }
 
     override fun onDestroyView() {
+        stopExperiment()
         super.onDestroyView()
         timerJob?.cancel()
     }

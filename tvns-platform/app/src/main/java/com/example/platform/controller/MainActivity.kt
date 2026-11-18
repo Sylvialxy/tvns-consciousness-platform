@@ -235,6 +235,15 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         wristbandClient.searchDevice()
     }
 
+    fun ensureExperimentCollection(): Boolean {
+        if (deviceViewModel.device1Connected.value != true) {
+            Toast.makeText(this, "请先连接腕表并等待采集就绪", Toast.LENGTH_LONG).show()
+            return false
+        }
+        if (!wristbandClient.isCollecting()) ctrlECGCollect(true)
+        return wristbandClient.isCollecting()
+    }
+
     fun connectVNSDevice() {
         if (bluetoothClient.isReady) {
             com.example.platform.sj01.Sj01Panel.show(this, tvnsController)
