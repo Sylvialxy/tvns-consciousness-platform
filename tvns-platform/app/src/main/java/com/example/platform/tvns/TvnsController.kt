@@ -1,152 +1,219 @@
 package com.example.platform.tvns
 
-import android.util.Log
 import com.example.platform.bluetooth.BluetoothClient
+import com.example.platform.sj01.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-/**
- * tVNS 设备控制器
- * 职责：
- * 1. 接收上层策略模块的高级指令 (如 "开始刺激", "调整电流")
- * 2. 检查设备连接状态
- * 3. 调用 StimCommandBuilder 生成字节命令
- * 4. 通过 BluetoothClient 发送命令
- */
-class TvnsController(
-    private val bluetoothClient: BluetoothClient,
-    // 传入一个函数来获取连接状态，解耦 ViewModel
-    private val isDeviceConnected: () -> Boolean
-) {
+/** Complete SJ01 transactions are serialized across UI and feedback callers. */
+class TvnsController(private val bluetoothClient: BluetoothClient, private val isDeviceConnected: () -> Boolean) {
+    var channel: Byte = 1
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mutex = Mutex()
+    private var generation = 0L
+    private var selectedId: Int? = null
+    private var lastParam: StimParam? = null
+    val message = MutableStateFlow("SJ01 设备状态未知")
+    val status = bluetoothClient.statusFlow
+    var confirmed25LevelFirmware = false
+    val maximumLevel get() = if (confirmed25LevelFirmware) 25 else 20
 
-    companion object {
-        private const val TAG = "TvnsController"
-    }
-
-    /** 当前选中通道 (0x01, 0x02, 0x03)，默认通道1 */
-    var channel: Byte = 0x01
-
-    /**
-     * 1. 开始干预 (应用全套参数并启动输出)
-     * 适用于：策略初始化、参数发生重大变更（如频率、脉宽改变）时
-     */
-    fun start(param: StimParam) {
-        if (!checkConnection()) return
-
-        Log.i(TAG, "开始干预: ${param.toSummaryString()}, 通道: 0x${String.format("%02X", channel)}")
-
-        // 生成 "Set All" 命令，并设置立即启动标志为 true
-        val cmdParam = StimCommandBuilder.buildSetAllCommand(
-            channel = channel,
-            param = param,
-            startOutputImmediately = true
-        )
-        Log.i(TAG, "发送SetAll指令 [${cmdParam.size}字节]: ${cmdParam.toHexString()}")
-
-        // 发送命令
-        bluetoothClient.writeData(cmdParam)
-        // 发送控制命令
-        val cmdCtrl = StimCommandBuilder.buildOutputControlCommand(
-            channel = channel,
-            enable = true
-        )
-        Log.i(TAG, "发送OutputControl(ON)指令 [${cmdCtrl.size}字节]: ${cmdCtrl.toHexString()}")
-
-        bluetoothClient.writeData(cmdCtrl)
-    }
-
-    /**
-     * 2. 停止干预 (仅关闭输出，不清除参数)
-     * 适用于：暂停、干预结束、紧急停止
-     */
-    fun stop() {
-        if (!checkConnection()) return
-
-        Log.i(TAG, "停止干预 (Output OFF), 通道: 0x${String.format("%02X", channel)}")
-
-        // 生成关闭输出命令
-        val cmd = StimCommandBuilder.buildOutputControlCommand(
-            channel = channel,
-            enable = false
-        )
-        Log.i(TAG, "发送OutputControl(OFF)指令 [${cmd.size}字节]: ${cmd.toHexString()}")
-
-        bluetoothClient.writeData(cmd)
-    }
-
-    /**
-     * 3. 实时调整电流 (轻量级指令)
-     * 适用于：用户手动调节电流
-     * @param intensityValue: 电流强度值 (DAC值或协议整型)
-     */
-    fun updateIntensity(intensityValue: Int) {
-        if (!checkConnection()) return
-
-        Log.d(TAG, "实时调整电流 -> $intensityValue")
-
-        // 生成单参数调整命令
-        val cmd = StimCommandBuilder.buildCurrentAdjustmentCommand(
-            channel = channel,
-            intensity = intensityValue
-        )
-        Log.i(TAG, "发送CurrentAdjustment指令 [${cmd.size}字节]: ${cmd.toHexString()}")
-
-        bluetoothClient.writeData(cmd)
-    }
-
-    /**
-     * 4. 实时调整频率 (轻量级指令)
-     * 适用于：贝叶斯优化、自适应反馈闭环控制动态调节频率
-     * @param frequencyValue: 频率值 (Hz)
-     */
-    fun updateFrequency(frequencyValue: Int) {
-        if (!checkConnection()) return
-
-        Log.d(TAG, "实时调整频率 -> $frequencyValue Hz")
-
-        // 生成单独设置频率的命令 (该方法已在 StimCommandBuilder 中实现)
-        val cmd = StimCommandBuilder.buildFrequencyAdjustmentCommand(
-            channel = channel,
-            freq = frequencyValue
-        )
-        Log.i(TAG, "发送FrequencyAdjustment指令 [${cmd.size}字节]: ${cmd.toHexString()}")
-
-        bluetoothClient.writeData(cmd)
-    }
-
-    /**
-     * 5. 更新完整参数并保持输出
-     * 适用于：策略在运行中改变了多个参数，需要无缝切换
-     * 注意：SetAll 会重置设备内部状态（包括停止输出），
-     *       因此必须在 SetAll 之后追加 OutputControl(ON) 重新启动输出
-     */
-    fun updateParameters(param: StimParam) {
-        if (!checkConnection()) return
-
-        Log.i(TAG, "更新参数配置: ${param.toSummaryString()}, 通道: 0x${String.format("%02X", channel)}")
-
-        // 1. 发送 SetAll 刷新参数
-        val cmdSetAll = StimCommandBuilder.buildSetAllCommand(
-            channel = channel,
-            param = param,
-            startOutputImmediately = true
-        )
-        Log.i(TAG, "发送SetAll(更新参数)指令 [${cmdSetAll.size}字节]: ${cmdSetAll.toHexString()}")
-        bluetoothClient.writeData(cmdSetAll)
-    }
-
-    /**
-     * 内部检查连接状态
-     */
-    private fun checkConnection(): Boolean {
-        if (!isDeviceConnected()) {
-            Log.w(TAG, "指令发送失败: 设备未连接")
-            return false
+    init {
+        scope.launch {
+            while (isActive) {
+                delay(2000)
+                if (bluetoothClient.isReady && mutex.tryLock()) {
+                    try { readStatus() }
+                    catch (error: Exception) { message.value = "状态读取失败：${error.message}" }
+                    finally { mutex.unlock() }
+                }
+            }
         }
-        return true
     }
 
-    /**
-     * ByteArray 转十六进制字符串，用于日志打印
-     */
-    private fun ByteArray.toHexString(): String =
-        joinToString(" ") { String.format("%02X", it) }
+    private suspend fun request(cmd: Int, data: ByteArray = byteArrayOf(), length: Int = -1): ByteArray =
+        suspendCancellableCoroutine { continuation ->
+            bluetoothClient.request(cmd, data, length).whenComplete { value, error ->
+                if (continuation.isActive) {
+                    if (error != null) continuation.resumeWithException(error) else continuation.resume(value)
+                }
+            }
+        }
+    private fun operation(label: String, action: suspend () -> Unit) {
+        val expected = generation
+        scope.launch {
+            mutex.withLock {
+                if (expected != generation) return@withLock
+                message.value = "$label，等待设备确认"
+                try {
+                    check(bluetoothClient.isReady) { "SJ01 未就绪，请完成蓝牙连接和握手" }
+                    action()
+                    message.value = "$label，设备回读已确认"
+                } catch (error: Exception) {
+                    message.value = "${label}失败：${error.message}"
+                }
+            }
+        }
+    }
+    private suspend fun readStatus() = Sj01Status.decode(request(0x10, length = 11))
+    private suspend fun result(cmd: Int, data: ByteArray, length: Int) {
+        val reply = request(cmd, data, length)
+        check(reply[0].toInt() == 0) { "命令 0x${cmd.toString(16)} 被拒绝，结果码 ${reply[0].toInt() and 255}" }
+    }
+    suspend fun readModes(): List<Sj01Mode> = mutex.withLock { modes() }
+    private suspend fun modes(): List<Sj01Mode> {
+        require(bluetoothClient.mtu >= 184) { "模式操作需要 MTU≥184，请重新连接" }
+        val summary = request(0x34)
+        require(summary.isNotEmpty())
+        val count = summary[0].toInt() and 255
+        require(count in 1..8 && summary.size == 1 + count * 4) { "模式摘要错误" }
+        val modes = mutableListOf<Sj01Mode>()
+        repeat(count) { index ->
+            val offset = 1 + index * 4
+            fun u(i: Int) = summary[offset + i].toInt() and 255
+            require(u(0) in 1..8 && modes.none { it.id == u(0) })
+            val data = request(0x35, byteArrayOf(u(0).toByte()))
+            require(data.size in 2..176) { "模式读取失败" }
+            val json = JSONObject(data.toString(Charsets.UTF_8))
+            val values = json.keys().asSequence().associateWith { json.getDouble(it) }.toMutableMap()
+            require(values["type"]?.toInt() == u(1))
+            values["flags"] = u(2).toDouble()
+            modes += Sj01Mode(u(0), u(1), u(2), u(3), values)
+        }
+        return modes
+    }
+    private suspend fun save(param: StimParam, targetId: Int? = null): Int {
+        val list = modes()
+        val id = targetId ?: selectedId ?: readStatus().modeId
+        val original = list.firstOrNull { it.id == id } ?: error("所选模式已不存在")
+        val values = original.parameters.toMutableMap()
+        values["type"] = if (param.mode == StimMode.TONIC) 0.0 else 1.0
+        values["freq"] = param.freq.toDouble()
+        values["pw"] = param.pulseWidth.toDouble()
+        values["bn"] = if (param.isBurstMode) param.burstCount.toDouble() else 0.0
+        values["bfreq"] = if (param.isBurstMode) param.burstFreq.toDouble() else 0.0
+        values["on"] = param.blockOnTime * 1_000_000.0
+        values["off"] = param.blockOffTime * 1_000_000.0
+        return saveValues(id, values, param.durationMinutes)
+    }
+    private suspend fun saveValues(id: Int, values: Map<String, Double>, duration: Int): Int {
+        Sj01ModeValidation.validate(values, duration)
+        val json = JSONObject()
+        json.put("id", id)
+        values.forEach { (key, value) ->
+            json.put(key, if (value == value.toLong().toDouble()) value.toLong() else value)
+        }
+        json.put("dur", duration)
+        val encoded = json.toString().toByteArray(Charsets.UTF_8)
+        require(encoded.size <= 176) { "完整模式超过 176 字节" }
+        result(0x36, encoded, 2)
+        val actual = modes().first { it.id == id }
+        check(actual.durationMinutes == duration && values.all { (key, value) ->
+            kotlin.math.abs((actual.parameters[key] ?: 0.0) - value) < 0.00001
+        }) { "模式保存后回读不一致" }
+        selectedId = id
+        return id
+    }
+    private suspend fun stopLocked() {
+        val state = readStatus()
+        result(0x12, Sj01Protocol.control(false, state.modeId), 12)
+        check(readStatus().state == TherapyState.IDLE) { "停止尚未确认" }
+    }
+    fun start(param: StimParam, modeId: Int? = null) {
+        val expected = generation
+        val snapshot = param.copy()
+        operation("应用参数并启动") {
+            require(snapshot.currentIntensity in 0..maximumLevel) { "档位范围为 0～$maximumLevel" }
+            stopLocked()
+            check(expected == generation) { "操作已被停止取消" }
+            val id = save(snapshot, modeId)
+            result(0x13, byteArrayOf(id.toByte()), 2)
+            val before = readStatus()
+            check(before.state == TherapyState.IDLE && before.modeId == id)
+            result(0x11, Sj01Protocol.intensity(0), 2)
+            check(expected == generation) { "操作已被停止取消" }
+            result(0x12, Sj01Protocol.control(true, id), 12)
+            check(expected == generation) { "操作已被停止取消" }
+            result(0x11, Sj01Protocol.intensity(snapshot.currentIntensity), 2)
+            val after = readStatus()
+            check(after.modeId == id && after.intensity == snapshot.currentIntensity &&
+                (after.state == TherapyState.RUNNING || snapshot.currentIntensity == 0)) { "启动或档位未确认" }
+            lastParam = snapshot
+        }
+    }
+    fun stop() { generation++; operation("停止刺激") { stopLocked() } }
+    fun startSelectedMode(level: Int) {
+        val expected = generation
+        operation("启动设备当前模式") {
+            require(level in 0..maximumLevel) { "档位范围为 0～$maximumLevel" }
+            val before = readStatus()
+            check(before.state == TherapyState.IDLE) { "当前已有疗程，请先停止，暂停疗程请使用恢复" }
+            result(0x11, Sj01Protocol.intensity(0), 2)
+            check(expected == generation) { "操作已被停止取消" }
+            result(0x12, Sj01Protocol.control(true, before.modeId), 12)
+            check(expected == generation) { "操作已被停止取消" }
+            result(0x11, Sj01Protocol.intensity(level), 2)
+            val after = readStatus()
+            check(after.modeId == before.modeId && after.intensity == level &&
+                (after.state == TherapyState.RUNNING || level == 0)) { "设备尚未确认启动" }
+        }
+    }
+    fun updateParameters(param: StimParam) = start(param)
+    fun updateFrequency(value: Int) {
+        val param = lastParam ?: run { message.value = "请先应用完整参数"; return }
+        start(param.copy(freq = value))
+    }
+    fun updateIntensity(value: Int) = operation("设置档位") {
+        require(value in 0..maximumLevel) { "档位范围为 0～$maximumLevel，请核对固件能力" }
+        result(0x11, Sj01Protocol.intensity(value), 2)
+        check(readStatus().intensity == value) { "设备接受档位与请求不同" }
+        lastParam = lastParam?.copy(currentIntensity = value)
+    }
+    fun pause(paused: Boolean) = operation(if (paused) "暂停" else "恢复") {
+        val before = readStatus()
+        check(before.state == if (paused) TherapyState.RUNNING else TherapyState.PAUSED) { "当前状态不允许此操作" }
+        result(0x16, byteArrayOf(if (paused) 1 else 0), 2)
+        check(readStatus().state == if (paused) TherapyState.PAUSED else TherapyState.RUNNING)
+    }
+    fun selectMode(id: Int) = operation("选择模式") {
+        check(readStatus().state == TherapyState.IDLE) { "请先停止刺激" }
+        check(modes().any { it.id == id })
+        result(0x13, byteArrayOf(id.toByte()), 2)
+        check(readStatus().modeId == id)
+        selectedId = id
+    }
+    fun refresh() = operation("读取状态") { readStatus() }
+    fun editDeviceMode(mode: Sj01Mode, changes: Map<String, Double>, duration: Int, start: Boolean, intensity: Int) {
+        val expected = generation
+        operation(if (start) "保存并启动" else "保存模式") {
+            require(intensity in 0..maximumLevel) { "档位范围为 0～$maximumLevel" }
+            val current = readStatus()
+            if (start) stopLocked() else check(current.state == TherapyState.IDLE) { "请先停止刺激" }
+            val fresh = modes().firstOrNull { it.id == mode.id } ?: error("模式已不存在")
+            val values = fresh.parameters + changes
+            saveValues(mode.id, values, duration)
+            if (start) {
+                check(expected == generation) { "操作已被停止取消" }
+                result(0x13, byteArrayOf(mode.id.toByte()), 2)
+                check(readStatus().modeId == mode.id)
+                result(0x11, Sj01Protocol.intensity(0), 2)
+                check(expected == generation) { "操作已被停止取消" }
+                result(0x12, Sj01Protocol.control(true, mode.id), 12)
+                check(expected == generation) { "操作已被停止取消" }
+                result(0x11, Sj01Protocol.intensity(intensity), 2)
+                check(readStatus().intensity == intensity)
+            }
+        }
+    }
+    fun saveConfiguration(param: StimParam, modeId: Int? = null) = operation("保存模式参数") {
+        check(readStatus().state == TherapyState.IDLE) { "请先停止刺激" }
+        save(param.copy(), modeId)
+    }
+    fun disconnected() { generation++; selectedId = null; lastParam = null; confirmed25LevelFirmware = false }
+    fun destroy() { generation++; scope.cancel() }
 }

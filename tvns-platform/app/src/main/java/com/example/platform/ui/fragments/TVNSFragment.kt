@@ -50,6 +50,29 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         initView(view)
         initChart()
         initEvent()
+        view.findViewById<View>(R.id.btn_sj01_config).setOnClickListener {
+            com.example.platform.sj01.Sj01Panel.show(mainActivity, mainActivity.tvnsController)
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainActivity.tvnsController.message.collect {
+                    view.findViewById<TextView>(R.id.sj01_operation_status).text = it
+                }
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainActivity.tvnsController.status.collect { state ->
+                    currentView.isEnabled = state != null
+                    btnStart.isEnabled = state != null && state.state == com.example.platform.sj01.TherapyState.IDLE
+                    btnStop.isEnabled = state != null
+                    view.findViewById<TextView>(R.id.sj01_device_status).text =
+                        if (state == null) "SJ01 未就绪，请先连接设备" else
+                            "${state.state.label} · 模式 ${state.modeId} · 实际 ${state.intensity} 档 · 剩余 ${state.remainingSeconds} 秒"
+                    if (state != null) currentView.setIntensity(state.intensity.toFloat())
+                }
+            }
+        }
 
         // 订阅 ViewModel 数据流 (如果有的话)
         viewLifecycleOwner.lifecycleScope.launch {
@@ -85,10 +108,10 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             // 用户调整了电流 (例如 1.5 mA)
             // 步骤A: 转换为协议需要的整数值 (假设 1.0mA = 10)
             // 具体转换系数请根据 StimParam 定义或硬件协议修改
-            val intensityInt = (intensityMa * 10).toInt()
+            val intensityInt = intensityMa.toInt()
             // 步骤B: 通过 Controller 发送指令
             // 这里的 updateIntensity 是我们之前在 TvnsController 中实现的单指令方法
-            mainActivity.tvnsController.updateIntensity(intensityInt)
+            viewModel.interventionManager.updateIntensity(intensityInt)
 
             // 可选：记录日志
             // Log.d("TvnsFragment", "用户调整电流: $intensityMa mA -> cmd: $intensityInt")
@@ -180,7 +203,7 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
 
     // --- 刺激控制逻辑 ---
     private fun startIntervention() {
-        viewModel.interventionManager.startIntervention()
+        viewModel.interventionManager.startIntervention(currentView.getIntensity().toInt())
     }
 
     private fun stopIntervention() {

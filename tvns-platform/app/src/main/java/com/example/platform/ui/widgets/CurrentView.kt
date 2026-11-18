@@ -77,6 +77,11 @@ class CurrentView @JvmOverloads constructor(
             configureSlider(0f)
         }
 
+        minValue = 0f
+        maxValue = 25f
+        stepSize = 1f
+        tvTitle.text = "SJ01 刺激档位"
+        configureSlider(0f)
         updateRangeHint()
         setupListeners()
     }
@@ -158,11 +163,11 @@ class CurrentView @JvmOverloads constructor(
     }
 
     private fun updateValueDisplay(value: Float) {
-        tvValue.text = String.format("%.1f", value)
+        tvValue.text = "${value.toInt()} 档"
     }
 
     private fun updateRangeHint() {
-        tvRangeHint.text = "范围 ${String.format("%.1f", minValue)}-${String.format("%.1f", maxValue)} mA"
+        tvRangeHint.text = "0～25 档，21～25 档需确认固件能力"
     }
 
     // --- 公开 API ---

@@ -35,10 +35,13 @@ class InterventionManager(
     /**
      * 启动干预
      */
-    fun startIntervention() {
+    fun startIntervention(intensity: Int? = null) {
+        if (intensity != null) currentConfig = currentConfig?.withIntensity(intensity)
         val config = currentConfig
         if (config == null) {
-            Log.e("InterventionManager", "启动失败: 配置为空")
+            stopFeedbackJob()
+            ecgRepository.switchMode(AppMode.tVNS, InterventionStrategy.FIXED)
+            tvnsController.startSelectedMode(intensity ?: 0)
             return
         }
 
@@ -86,6 +89,11 @@ class InterventionManager(
     private fun stopFeedbackJob() {
         feedbackJob?.cancel()
         feedbackJob = null
+    }
+
+    fun updateIntensity(level: Int) {
+        currentConfig = currentConfig?.withIntensity(level)
+        tvnsController.updateIntensity(level)
     }
 
     // --- 简单开环策略 ---

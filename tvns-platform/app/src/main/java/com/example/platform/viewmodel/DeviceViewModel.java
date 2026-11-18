@@ -47,7 +47,13 @@ public class DeviceViewModel extends ViewModel {
 
     public LiveData<Boolean> isDevice1Connected() { return device1Connected; }
     public void setDevice1Connected(boolean connected) { device1Connected.postValue(connected); }
-    public void setDevice2Connected(boolean connected) { device2Connected.postValue(connected); }
+    public void setDevice2Connected(boolean connected) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            device2Connected.setValue(connected);
+        } else {
+            device2Connected.postValue(connected);
+        }
+    }
 
     public LiveData<String> getWristbandStatus() { return wristbandStatus; }
     public void setWristbandStatus(String status) { wristbandStatus.postValue(status); }

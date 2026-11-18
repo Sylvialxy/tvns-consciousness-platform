@@ -312,7 +312,7 @@ class PresetFragment : Fragment() {
             // 假设 MainActivity 中有 interventionManager 实例
             // 或者通过 ViewModel:
             viewModel.interventionManager.applyConfig(config)
-            Toast.makeText(context, "策略已配置并启动", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "策略已保存，请在干预页点击开始", Toast.LENGTH_SHORT).show()
             // 可选：自动跳转或关闭 Fragment
             // dismiss()
         }

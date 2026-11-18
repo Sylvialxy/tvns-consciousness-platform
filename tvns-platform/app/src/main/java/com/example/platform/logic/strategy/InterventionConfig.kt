@@ -8,6 +8,16 @@ import com.example.platform.tvns.StimParam
  */
 sealed class InterventionConfig {
 
+    fun withIntensity(level: Int): InterventionConfig = when (this) {
+        is Fixed -> copy(param = param.copy(currentIntensity = level))
+        is Bayes -> copy(initialParam = initialParam.copy(currentIntensity = level))
+        is Threshold -> copy(enhancedParam = enhancedParam.copy(currentIntensity = level),
+            maintenanceParam = maintenanceParam.copy(currentIntensity = level))
+        is Trend -> copy(enhancedParam = enhancedParam.copy(currentIntensity = level),
+            maintenanceParam = maintenanceParam.copy(currentIntensity = level))
+        is Loop -> copy(params = params.map { it.copy(currentIntensity = level) })
+    }
+
     // 1. 固定单参数模式
     data class Fixed(val param: StimParam) : InterventionConfig()
 

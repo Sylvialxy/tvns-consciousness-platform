@@ -56,7 +56,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     // 蓝牙通信客户端
     private lateinit var bleClient: BleClient // 低功耗蓝牙客户端
-    private lateinit var bluetoothClient: BluetoothClient // 经典蓝牙客户端
+    private lateinit var bluetoothClient: BluetoothClient // SJ01 BLE 客户端
     private lateinit var wristbandClient: WristbandBleClient
     private lateinit var wristbandRecorder: WristbandSessionRecorder
     private lateinit var wristbandCsvExporter: WristbandCsvExporter
@@ -132,6 +132,12 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         mainViewModel = ViewModelProvider(this)[MainViewModel::class.java]
 
         mainViewModel.interventionManager = InterventionManager(tvnsController, scope = lifecycleScope,ecgRepository = mainViewModel.repository)
+        lifecycleScope.launch {
+            tvnsController.message.collect { message ->
+                android.util.Log.i("SJ01", message)
+                if (message.contains("失败")) Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun initView() {
@@ -230,11 +236,11 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     fun connectVNSDevice() {
-        // scan devices and match device name.
-        vnsDevice?.let {
-            // 实现连接逻辑
-            // 扫描-点击-连接
+        if (bluetoothClient.isReady) {
+            com.example.platform.sj01.Sj01Panel.show(this, tvnsController)
+            return
         }
+        bluetoothClient.searchDevice(this)
     }
 
     // --- 采集与传输控制 ---
@@ -383,9 +389,16 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     override fun onConnected(isSuccess: Boolean) {
         deviceViewModel.setDevice2Connected(isSuccess)
+        if (isSuccess) {
+            tvnsController.refresh()
+            com.example.platform.sj01.Sj01Panel.show(this, tvnsController)
+        } else {
+            tvnsController.disconnected()
+        }
     }
 
     override fun onDisconnected() {
+        tvnsController.disconnected()
         deviceViewModel.setDevice2Connected(false)
     }
 
@@ -433,6 +446,8 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onDestroy() {
+        tvnsController.destroy()
+        bluetoothClient.close()
         wristbandRecorder.close()
         wristbandClient.close()
         super.onDestroy()

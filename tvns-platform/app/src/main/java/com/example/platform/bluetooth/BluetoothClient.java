@@ -3,11 +3,20 @@ package com.example.platform.bluetooth;
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothSocket;
-import android.content.BroadcastReceiver;
+
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.bluetooth.le.BluetoothLeScanner;
+
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
+
+
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -23,8 +32,8 @@ import android.widget.Toast;
 import com.example.platform.R;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 
-import java.io.IOException;
-import java.io.OutputStream;
+
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -32,13 +41,175 @@ import java.util.UUID;
 @SuppressLint("MissingPermission")
 public class BluetoothClient {
     private static final String TAG = "BluetoothClient";
-    private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
     private volatile static BluetoothClient instance;
     private final Context context; // 持有 ApplicationContext
     private final BluetoothAdapter bluetoothAdapter;
-    private BluetoothSocket bluetoothSocket;
+    private BluetoothGatt gatt;
+    private BluetoothGattCharacteristic business;
+    private boolean ready;
+    private boolean writing;
+    // Notifications can arrive before Android completes the CCCD write.
+    private boolean notificationsSubscribed;
+    private int mtu = 23;
+    private int pendingCommand = -1;
+    private int pendingLength = -1;
+    private java.util.concurrent.CompletableFuture<byte[]> pending;
+    private final Runnable responseTimeout = () -> failConnection("SJ01 响应超时，请重连读取设备状态");
+    private final kotlinx.coroutines.flow.MutableStateFlow<com.example.platform.sj01.Sj01Status> statusFlow =
+            kotlinx.coroutines.flow.StateFlowKt.MutableStateFlow(null);
+    public kotlinx.coroutines.flow.StateFlow<com.example.platform.sj01.Sj01Status> getStatusFlow() { return statusFlow; }
+    public boolean isReady() { return ready; }
+    public int getMtu() { return mtu; }
+
+    public java.util.concurrent.CompletableFuture<byte[]> request(int command, byte[] data, int expectedLength) {
+        java.util.concurrent.CompletableFuture<byte[]> result = new java.util.concurrent.CompletableFuture<>();
+        mainHandler.post(() -> {
+            if (!ready || pending != null || data.length + 5 > mtu - 3) {
+                result.completeExceptionally(new IllegalStateException("设备未就绪、请求冲突或 MTU 不足"));
+                return;
+            }
+            pending = result; pendingCommand = command; pendingLength = expectedLength;
+            mainHandler.postDelayed(responseTimeout, 5000);
+            queueFrame(command, data);
+        });
+        return result;
+    }
+    private final java.util.ArrayDeque<byte[]> writes = new java.util.ArrayDeque<>();
+    private final com.example.platform.sj01.Sj01FrameParser parser = new com.example.platform.sj01.Sj01FrameParser();
+    private static final UUID SERVICE = UUID.fromString("00001815-0000-1000-8000-00805f9b34fb");
+    private static final UUID BUSINESS = UUID.fromString("f0debc9a-7856-3412-f0de-bc9a78563412");
+    private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    private final Runnable connectionTimeout = () -> failConnection("SJ01 连接或握手超时");
+    private void failConnection(String reason) {
+        close();
+        Toast.makeText(context, reason, Toast.LENGTH_LONG).show();
+        if (listener != null) listener.onConnected(false);
+    }
+    private void queueFrame(int command, byte[] data) {
+        writes.add(com.example.platform.sj01.Sj01Protocol.INSTANCE.encode(command, data));
+        writeNext();
+    }
+    private void writeNext() {
+        if (!notificationsSubscribed || writing || writes.isEmpty() || gatt == null || business == null) return;
+        business.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+        business.setValue(writes.remove()); writing = true;
+        if (!gatt.writeCharacteristic(business)) failConnection("SJ01 写入被拒绝");
+    }
+    private void receive(byte[] bytes) {
+        for (com.example.platform.sj01.Sj01Frame frame : parser.feed(bytes, android.os.SystemClock.elapsedRealtime())) {
+            int command = frame.getCommand();
+            byte[] data = frame.getData();
+            int length = data.length;
+            if ((command == 0x10 && length == 11) || (command == 0x12 && length == 12)) {
+                try {
+                    statusFlow.setValue(com.example.platform.sj01.Sj01Status.Companion.decode(
+                            command == 0x10 ? data : java.util.Arrays.copyOfRange(data, 1, 12)));
+                } catch (IllegalArgumentException error) { continue; }
+            }
+            if (command == 0x05 && length == 5) {
+                queueFrame(0x0A, data);
+                queueFrame(0x10, new byte[0]);
+            } else if (command == 0x10 && length == 11 && !ready) {
+                ready = true; mainHandler.removeCallbacks(connectionTimeout);
+                if (listener != null) listener.onConnected(true);
+            }
+            if (pending != null && command == pendingCommand &&
+                    (pendingLength < 0 || length == pendingLength)) {
+                java.util.concurrent.CompletableFuture<byte[]> result = pending;
+                pending = null; pendingCommand = -1;
+                mainHandler.removeCallbacks(responseTimeout);
+                result.complete(data);
+            }
+        }
+    }
+    private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
+        private void dispatch(BluetoothGatt connection, Runnable action) {
+            mainHandler.post(() -> { if (connection == gatt) action.run(); });
+        }
+        @Override public void onConnectionStateChange(BluetoothGatt g, int status, int state) {
+            dispatch(g, () -> {
+                if (status == 0 && state == BluetoothProfile.STATE_CONNECTED) {
+                    if (!g.discoverServices()) failConnection("SJ01 服务发现失败");
+                } else if (status != 0 || state == BluetoothProfile.STATE_DISCONNECTED) {
+                    close(); if (listener != null) listener.onDisconnected();
+                }
+            });
+        }
+        @Override public void onServicesDiscovered(BluetoothGatt g, int status) {
+            dispatch(g, () -> {
+                business = g.getService(SERVICE) == null ? null : g.getService(SERVICE).getCharacteristic(BUSINESS);
+                if (status != 0 || business == null) { failConnection("设备缺少 SJ01 业务服务"); return; }
+                if (!g.requestMtu(185)) failConnection("SJ01 MTU 协商请求失败");
+            });
+        }
+        @Override public void onMtuChanged(BluetoothGatt g, int value, int status) {
+            dispatch(g, () -> {
+                mtu = status == BluetoothGatt.GATT_SUCCESS ? value : 23;
+                BluetoothGattDescriptor descriptor = business.getDescriptor(CCCD);
+                if (descriptor == null || !g.setCharacteristicNotification(business, true)) {
+                    failConnection("SJ01 通知不可用"); return;
+                }
+                descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                if (!g.writeDescriptor(descriptor)) failConnection("SJ01 通知订阅失败");
+            });
+        }
+        @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
+            dispatch(g, () -> {
+                if (!CCCD.equals(d.getUuid()) || !BUSINESS.equals(d.getCharacteristic().getUuid())) return;
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    failConnection("SJ01 通知订阅失败 " + status);
+                    return;
+                }
+                notificationsSubscribed = true;
+                Log.i(TAG, "SJ01 通知订阅完成，开始发送排队报文");
+                writeNext();
+            });
+        }
+        @Override public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
+            dispatch(g, () -> {
+                if (status != 0) { failConnection("SJ01 写入失败 " + status); return; }
+                writing = false; writeNext();
+            });
+        }
+        @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
+            byte[] value = c.getValue();
+            if (BUSINESS.equals(c.getUuid()) && value != null) {
+                byte[] copy = value.clone(); dispatch(g, () -> receive(copy));
+            }
+        }
+        @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
+            if (BUSINESS.equals(c.getUuid())) {
+                byte[] copy = value.clone(); dispatch(g, () -> receive(copy));
+            }
+        }
+    };
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private BluetoothLeScanner scanner;
+    private final Runnable scanTimeout = this::stopSearch;
+    private final ScanCallback scanCallback = new ScanCallback() {
+        @Override public void onScanResult(int callbackType, ScanResult result) {
+            String name = result.getScanRecord() == null ? null : result.getScanRecord().getDeviceName();
+            if (name == null) name = result.getDevice().getName();
+            if (name == null || !name.toUpperCase(java.util.Locale.ROOT).startsWith("SJ01")) return;
+            mainHandler.post(() -> {
+                if (scanner == null) return;
+                BluetoothDevice device = result.getDevice();
+                for (BluetoothDevice existing : deviceList) {
+                    if (existing.getAddress().equals(device.getAddress())) return;
+                }
+                deviceList.add(device);
+                if (deviceAdapter != null) deviceAdapter.notifyDataSetChanged();
+                if (listener != null) listener.onDeviceFound(device);
+            });
+        }
+        @Override public void onScanFailed(int code) {
+            mainHandler.post(() -> {
+                stopSearch();
+                if (tvStatus != null) tvStatus.setText("BLE 扫描失败，错误码 " + code);
+            });
+        }
+    };
 
     // 接口回调，解耦 MainActivity
     private BluetoothListener listener;
@@ -57,7 +228,7 @@ public class BluetoothClient {
         // 使用 Application Context 防止内存泄漏
         this.context = context.getApplicationContext();
         this.bluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
-        registerReceiver();
+
     }
 
     public static BluetoothClient getInstance(Context context) {
@@ -71,78 +242,41 @@ public class BluetoothClient {
         return instance;
     }
 
-    // 注册广播
-    private void registerReceiver() {
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(BluetoothDevice.ACTION_FOUND);
-        filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
-        filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
-        context.registerReceiver(bluetoothReceiver, filter);
-    }
-
-    // 注销广播（建议在 App 退出时调用，或者做成弱引用）
     public void destroy() {
-        try {
-            context.unregisterReceiver(bluetoothReceiver);
-            close();
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+        stopSearch();
+        close();
     }
 
     /**
      * 连接逻辑优化：增加超时处理或更健壮的错误捕获
      */
     public void connect(final String address) {
-        Log.i(TAG, "开始连接: " + address);
-        new Thread(() -> {
-            if (bluetoothAdapter.isDiscovering()) {
-                bluetoothAdapter.cancelDiscovery();
-            }
-            BluetoothDevice device = bluetoothAdapter.getRemoteDevice(address);
-            try {
-                bluetoothSocket = device.createRfcommSocketToServiceRecord(SPP_UUID);
-                bluetoothSocket.connect();
-
-                // UI 线程回调
-                mainHandler.post(() -> {
-                    Toast.makeText(context, "连接成功", Toast.LENGTH_SHORT).show();
-                    if (listener != null)
-                        listener.onConnected(true);
-                });
-
-            } catch (IOException e) {
-                Log.e(TAG, "连接失败", e);
-                close();
-                mainHandler.post(() -> {
-                    Toast.makeText(context, "连接失败", Toast.LENGTH_SHORT).show();
-                    if (listener != null)
-                        listener.onConnected(false);
-                });
-            }
-        }).start();
-    }
-
-    public void writeData(byte[] data) {
-        if (bluetoothSocket == null || !bluetoothSocket.isConnected()) return;
+        close();
+        if (address == null || bluetoothAdapter == null) {
+            failConnection("设备地址或蓝牙不可用");
+            return;
+        }
+        mainHandler.postDelayed(connectionTimeout, 20000);
         try {
-            OutputStream output = bluetoothSocket.getOutputStream();
-            output.write(data);
-            output.flush();
-        } catch (IOException e) {
-            e.printStackTrace();
+            gatt = bluetoothAdapter.getRemoteDevice(address).connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) failConnection("无法创建 SJ01 BLE 连接");
+        } catch (RuntimeException error) {
+            failConnection("无法连接 SJ01：" + error.getMessage());
         }
     }
 
     public void close() {
-        try {
-            if (bluetoothSocket != null) {
-                bluetoothSocket.close();
-                bluetoothSocket = null;
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
+        mainHandler.removeCallbacks(responseTimeout);
+        if (pending != null) {
+            pending.completeExceptionally(new IllegalStateException("连接已失效，设备状态未知"));
+            pending = null; pendingCommand = -1;
         }
+        statusFlow.setValue(null); mtu = 23;
+        mainHandler.removeCallbacks(connectionTimeout);
+        ready = false; business = null; writing = false; notificationsSubscribed = false;
+        writes.clear(); parser.reset();
+        BluetoothGatt previous = gatt; gatt = null;
+        if (previous != null) { previous.disconnect(); previous.close(); }
     }
 
     // ==========================================
@@ -156,26 +290,43 @@ public class BluetoothClient {
     private TextView tvStatus;
 
     public void searchDevice(Context activityContext) {
-        if (!bluetoothAdapter.isEnabled()) {
+        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
             Toast.makeText(context, "请先打开蓝牙", Toast.LENGTH_SHORT).show();
             return;
         }
 
         // 初始化数据
+        stopSearch();
         deviceList.clear();
         if (bluetoothAdapter.isDiscovering()) {
             bluetoothAdapter.cancelDiscovery();
         }
-        bluetoothAdapter.startDiscovery();
 
         // 显示美化后的对话框
         showBottomSheetDialog(activityContext);
 
         // 10秒后停止搜索
-        mainHandler.postDelayed(this::stopSearch, 10000);
+        try {
+            scanner = bluetoothAdapter.getBluetoothLeScanner();
+            if (scanner == null) throw new IllegalStateException("BLE 扫描器不可用");
+            scanner.startScan(null, new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback);
+            mainHandler.postDelayed(scanTimeout, 10000);
+        } catch (RuntimeException error) {
+            stopSearch();
+            tvStatus.setText("无法扫描 SJ01：请检查蓝牙和附近设备权限");
+            Log.e(TAG, "SJ01 BLE scan failed", error);
+        }
     }
 
     private void stopSearch() {
+        mainHandler.removeCallbacks(scanTimeout);
+        if (scanner != null) {
+            try { scanner.stopScan(scanCallback); }
+            catch (RuntimeException error) { Log.w(TAG, "Unable to stop BLE scan", error); }
+            scanner = null;
+        }
+        if (bluetoothAdapter == null) return;
         if (bluetoothAdapter.isDiscovering()) {
             bluetoothAdapter.cancelDiscovery();
         }
@@ -214,37 +365,6 @@ public class BluetoothClient {
         searchDialog.setOnDismissListener(dialog -> stopSearch());
         searchDialog.show();
     }
-
-    // 内部广播接收器
-    private final BroadcastReceiver bluetoothReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
-            if (BluetoothDevice.ACTION_FOUND.equals(action)) {
-                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                if (device != null && device.getName() != null) {
-                    // 去重逻辑
-                    boolean exists = false;
-                    for (BluetoothDevice d : deviceList) {
-                        if (d.getAddress().equals(device.getAddress())) {
-                            exists = true;
-                            break;
-                        }
-                    }
-                    if (!exists) {
-                        deviceList.add(device);
-                        if (deviceAdapter != null) deviceAdapter.notifyDataSetChanged();
-                    }
-
-                    // 回调给 Activity（如果需要自动处理特定设备）
-                    if (listener != null) listener.onDeviceFound(device);
-                }
-            } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action)) {
-                if (listener != null)
-                    listener.onDisconnected();
-            }
-        }
-    };
 
     // ==========================================
     // 自定义 Adapter (美化列表项)

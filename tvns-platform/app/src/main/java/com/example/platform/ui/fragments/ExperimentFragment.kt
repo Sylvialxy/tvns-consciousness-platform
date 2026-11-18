@@ -169,10 +169,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         }
         currentView.onIntensityChangeListener = { intensityMa ->
             // 使用当前阶段的参数预设 + UI电流值，通过完整参数命令调整
-            val currentParam = STIM_PARAMS[currentParamIndex].copy(
-                currentIntensity = (intensityMa * 10).toInt()
-            )
-            mainActivity.tvnsController.updateParameters(currentParam)
+            mainActivity.tvnsController.updateIntensity(intensityMa.toInt())
         }
     }
 
@@ -340,7 +337,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
 
         // 启动刺激参数A
         val param = STIM_PARAMS[0].copy(
-            currentIntensity = (currentView.getIntensity() * 10).toInt()
+            currentIntensity = currentView.getIntensity().toInt()
         )
         mainActivity.tvnsController.start(param)
 
@@ -384,7 +381,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
             val oldLabel = PARAM_LABELS[oldIndex]
             val newLabel = PARAM_LABELS[currentParamIndex]
             val newParam = STIM_PARAMS[currentParamIndex].copy(
-                currentIntensity = (currentView.getIntensity() * 10).toInt()
+                currentIntensity = currentView.getIntensity().toInt()
             )
             mainActivity.tvnsController.updateParameters(newParam)
             paramChangeRecords.add(ParamChangeRecord(

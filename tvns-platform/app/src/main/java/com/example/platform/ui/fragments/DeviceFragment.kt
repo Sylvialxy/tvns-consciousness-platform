@@ -48,6 +48,8 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         super.onViewCreated(view, savedInstanceState)
         initView(view)
         initEvent()
+        channelChipGroup.visibility = View.GONE
+        btnConnectVNS.text = "连接 / 配置 SJ01"
     }
 
     private fun initView(view: View) {
