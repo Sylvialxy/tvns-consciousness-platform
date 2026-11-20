@@ -48,6 +48,11 @@ public class BluetoothClient {
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic business;
     private boolean ready;
+    private long connectionGeneration;
+    private long connectedAtMs;
+    private String lastConnectionIssue = "尚未连接";
+    public long getConnectionGeneration() { return connectionGeneration; }
+    public String getLastConnectionIssue() { return lastConnectionIssue; }
     private boolean writing;
     // Notifications can arrive before Android completes the CCCD write.
     private boolean notificationsSubscribed;
@@ -65,8 +70,16 @@ public class BluetoothClient {
     public java.util.concurrent.CompletableFuture<byte[]> request(int command, byte[] data, int expectedLength) {
         java.util.concurrent.CompletableFuture<byte[]> result = new java.util.concurrent.CompletableFuture<>();
         mainHandler.post(() -> {
-            if (!ready || pending != null || data.length + 5 > mtu - 3) {
-                result.completeExceptionally(new IllegalStateException("设备未就绪、请求冲突或 MTU 不足"));
+            if (!ready) {
+                result.completeExceptionally(new IllegalStateException("设备未就绪：" + lastConnectionIssue));
+                return;
+            }
+            if (pending != null) {
+                result.completeExceptionally(new IllegalStateException("前一请求尚未完成，命令 0x" + Integer.toHexString(pendingCommand)));
+                return;
+            }
+            if (data.length + 5 > mtu - 3) {
+                result.completeExceptionally(new IllegalStateException("MTU 不足：" + mtu));
                 return;
             }
             pending = result; pendingCommand = command; pendingLength = expectedLength;
@@ -82,6 +95,8 @@ public class BluetoothClient {
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private final Runnable connectionTimeout = () -> failConnection("SJ01 连接或握手超时");
     private void failConnection(String reason) {
+        lastConnectionIssue = reason;
+        Log.e(TAG, reason);
         close();
         Toast.makeText(context, reason, Toast.LENGTH_LONG).show();
         if (listener != null) listener.onConnected(false);
@@ -130,8 +145,12 @@ public class BluetoothClient {
         @Override public void onConnectionStateChange(BluetoothGatt g, int status, int state) {
             dispatch(g, () -> {
                 if (status == 0 && state == BluetoothProfile.STATE_CONNECTED) {
+                    connectedAtMs = android.os.SystemClock.elapsedRealtime();
                     if (!g.discoverServices()) failConnection("SJ01 服务发现失败");
                 } else if (status != 0 || state == BluetoothProfile.STATE_DISCONNECTED) {
+                    long duration = connectedAtMs == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - connectedAtMs;
+                    lastConnectionIssue = "BLE 连接断开，GATT status=" + status + ", state=" + state + ", 已连接 " + duration / 1000 + " 秒";
+                    Log.w(TAG, lastConnectionIssue);
                     close(); if (listener != null) listener.onDisconnected();
                 }
             });
@@ -252,6 +271,9 @@ public class BluetoothClient {
      */
     public void connect(final String address) {
         close();
+        connectionGeneration++;
+        connectedAtMs = 0;
+        lastConnectionIssue = "正在连接或握手";
         if (address == null || bluetoothAdapter == null) {
             failConnection("设备地址或蓝牙不可用");
             return;
@@ -266,6 +288,7 @@ public class BluetoothClient {
     }
 
     public void close() {
+        ready = false;
         mainHandler.removeCallbacks(responseTimeout);
         if (pending != null) {
             pending.completeExceptionally(new IllegalStateException("连接已失效，设备状态未知"));

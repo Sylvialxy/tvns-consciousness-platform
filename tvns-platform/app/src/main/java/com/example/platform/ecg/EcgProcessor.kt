@@ -120,7 +120,7 @@ object EcgProcessor {
      * 4. 在带通滤波信号中精确定位 R 峰
      * 5. 回溯原始信号确认 R 峰为正向主波
      */
-    private fun detectRPeaks(ecgData: DoubleArray): List<Int> {
+    private fun detectRPeaks(ecgData: DoubleArray, repairMissing: Boolean = true): List<Int> {
         if (ecgData.size < samplingRate * 2) return emptyList() // 至少 2 秒数据
 
         // Step 0: 去除 DC 偏移
@@ -209,7 +209,7 @@ object EcgProcessor {
         // 策略：
         //   a) 对每个 > 1.1s 的间隔，在 processedData（Pan-Tompkins 输出）中搜索漏检峰
         //   b) 最终检查：如果中位数 RR 暗示 HR < 50bpm，尝试以半周期插入
-        if (deduplicated.size >= 4) {
+        if (repairMissing && deduplicated.size >= 4) {
             val rrs = deduplicated.zipWithNext { a, b -> b - a }.sorted()
             val medianRR = rrs[rrs.size / 2]
 
@@ -299,6 +299,9 @@ object EcgProcessor {
      * 然后重新计算中位数，再次剔除偏离超过 20% 的值。
      * 这能有效清除因 R 峰漏检导致的 2x 长度间期。
      */
+    internal fun triggerRRIntervals(ecgData: DoubleArray): List<Double> =
+        TriggerRPeakDetector.detect(ecgData).zipWithNext { a, b -> (b - a) * 1000.0 / samplingRate }
+
     private fun filterAbnormalRRIntervals(rrIntervalsMs: List<Double>): List<Double> {
         if (rrIntervalsMs.size < 3) return rrIntervalsMs
 

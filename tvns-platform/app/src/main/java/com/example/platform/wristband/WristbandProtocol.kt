@@ -9,6 +9,7 @@ object WristbandProtocol {
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
 
     const val REQUESTED_MTU = 420
+    val DISABLE_DOWNSAMPLING = byteArrayOf(0xFF.toByte(), 0xF0.toByte(), 0x00, 0x02, 0x06, 0xF7.toByte())
 
     val START_COLLECTION = byteArrayOf(
         0xFF.toByte(), 0xF0.toByte(), 0x00, 0x02, 0x01, 0xF2.toByte()

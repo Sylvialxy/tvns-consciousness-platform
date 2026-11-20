@@ -121,8 +121,8 @@ class MainViewModel : ViewModel() {
     }
 
     /** 将腕带 BLE 层已经解析并换算为 mV 的 ECG 样本送入实时波形。 */
-    fun pushWristbandWaveform(samplesMv: DoubleArray) {
-        repository.onWristbandSamplesReceived(samplesMv)
+    fun pushWristbandWaveform(samplesMv: DoubleArray, continuous: Boolean = true) {
+        repository.onWristbandSamplesReceived(samplesMv, continuous)
     }
 
     /**

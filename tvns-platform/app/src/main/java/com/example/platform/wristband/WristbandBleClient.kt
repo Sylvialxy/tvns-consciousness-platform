@@ -53,6 +53,19 @@ class WristbandBleClient(
     @Volatile private var collectionActive = false
     @Volatile private var serviceDiscoveryStarted = false
     private var serviceDiscoveryAttempts = 0
+    private data class Control(val bytes: ByteArray, val label: String, val success: () -> Unit = {})
+    private val controls = ArrayDeque<Control>()
+    private var pendingControl: Control? = null
+    private var controlWritten = false
+    private var controlReply = false
+    private val replyParser = WristbandReplyParser()
+    private var rateAt = 0L
+    private var rateFrames = 0L
+    @Synchronized private fun resetControls() {
+        handler.removeCallbacks(controlTimeout)
+        pendingControl = null; controls.clear(); replyParser.reset(); collectionActive = false
+    }
+    private val controlTimeout = Runnable { synchronized(this) { failControl("命令响应超时，采样模式或采集状态未确认") } }
 
     fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
     fun isCollecting(): Boolean = collectionActive
@@ -91,16 +104,24 @@ class WristbandBleClient(
         handler.postDelayed(scanTimeout, SCAN_DURATION_MS)
     }
 
-    fun startCollection(): Boolean {
+    @Synchronized fun startCollection(): Boolean {
+        if (collectionActive) return true
+        if (gatt == null || writeCharacteristic == null) return false
         resetCollectionStatistics()
         collectionActive = true
-        val submitted = writeCommand(WristbandProtocol.START_COLLECTION, "开始采集")
+        val submitted = enqueueControl(Control(WristbandProtocol.DISABLE_DOWNSAMPLING, "关闭设备降采样（0x06）") {
+            callback.onWristbandStateChanged("设备已确认关闭降采样；实际速率待数据验证", true)
+        })
+        if (submitted) enqueueControl(Control(WristbandProtocol.START_COLLECTION, "开始采集") {
+            callback.onWristbandStateChanged("设备已确认开始采集（请求高采样模式）", true)
+        })
         if (!submitted) collectionActive = false
         return submitted
     }
 
-    fun stopCollection(): Boolean {
-        val submitted = writeCommand(WristbandProtocol.STOP_COLLECTION, "停止采集")
+    @Synchronized fun stopCollection(): Boolean {
+        controls.clear()
+        val submitted = enqueueControl(Control(WristbandProtocol.STOP_COLLECTION, "停止采集"))
         collectionActive = false
         resetCollectionStatistics()
         return submitted
@@ -112,6 +133,7 @@ class WristbandBleClient(
     }
 
     fun close() {
+        resetControls()
         stopScan()
         gatt?.close()
         gatt = null
@@ -153,6 +175,7 @@ class WristbandBleClient(
                     }, MTU_CALLBACK_TIMEOUT_MS)
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    resetControls()
                     callback.onWristbandStateChanged("已断开", false)
                     notifyCharacteristic = null
                     writeCharacteristic = null
@@ -201,18 +224,19 @@ class WristbandBleClient(
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (gatt !== this@WristbandBleClient.gatt) return
             if (descriptor.uuid != WristbandProtocol.CCCD_UUID) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 callback.onWristbandStateChanged("腕带已就绪", true)
                 connectedDevice?.let(callback::onWristbandReady)
-                handler.postDelayed({
-                    writeCommand(WristbandProtocol.syncTime(), "同步设备时间", showSubmittedState = false)
-                }, TIME_SYNC_DELAY_MS)
+                // Optional clock sync is not inserted into the sampling startup transaction.
+                // This acquisition path timestamps notifications on the phone.
             } else callback.onWristbandError("腕带通知订阅失败：$status")
         }
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (gatt !== this@WristbandBleClient.gatt) return
             handleNotification(characteristic, characteristic.value ?: return)
         }
 
@@ -220,15 +244,28 @@ class WristbandBleClient(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
-        ) = handleNotification(characteristic, value)
+        ) {
+            if (gatt === this@WristbandBleClient.gatt) handleNotification(characteristic, value)
+        }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) callback.onWristbandError("腕带命令发送失败：$status")
+            synchronized(this@WristbandBleClient) {
+                if (gatt !== this@WristbandBleClient.gatt) return
+                if (status != BluetoothGatt.GATT_SUCCESS) failControl("GATT写入失败：$status")
+                else { controlWritten = true; finishControl() }
+            }
         }
     }
 
-    private fun handleNotification(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
+    @Synchronized private fun handleNotification(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
         if (characteristic.uuid != WristbandProtocol.NOTIFY_UUID) return
+        replyParser.append(data).forEach { (type, result) ->
+            val command = pendingControl
+            if (command != null && type == (command.bytes[1].toInt() and 255)) {
+                if (result != 1) failControl("${command.label}被拒绝，结果=$result")
+                else { controlReply = true; finishControl() }
+            }
+        }
         // 停止命令之后设备可能仍上报少量已缓存通知，不计入下一次采集会话。
         if (!collectionActive) return
         packetCount++
@@ -244,6 +281,20 @@ class WristbandBleClient(
             }
             lastEcgSequence = frame.sequence
             validEcgFrames++
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (rateAt == 0L) { rateAt = now; rateFrames = validEcgFrames }
+            else if (now - rateAt >= 10000) {
+                val rate = (validEcgFrames - rateFrames) * 64 * 1000.0 / (now - rateAt)
+                val label = "ECG接收速率 %.1f 样本/秒（期望250，非设备采样时钟回读）".format(java.util.Locale.US, rate)
+                Log.i(TAG, label)
+                callback.onWristbandStateChanged(label, true)
+                rateAt = now; rateFrames = validEcgFrames
+                if (rateGuard.shouldPause(rate)) {
+                    collectionActive = false
+                    callback.onWristbandError("连续3个接收窗口速率异常，已暂停数据送入，请停止采集并核对设备模式及链路：$label")
+                    return
+                }
+            }
             callback.onWristbandEcgStatistics(
                 validEcgFrames,
                 checksumErrors,
@@ -254,7 +305,11 @@ class WristbandBleClient(
         }
     }
 
+    private val rateGuard = WristbandRateGuard()
+
     private fun resetCollectionStatistics() {
+        rateGuard.reset()
+        rateAt = 0; rateFrames = 0
         packetCount = 0
         byteCount = 0
         validEcgFrames = 0
@@ -264,7 +319,37 @@ class WristbandBleClient(
         ecgParser.reset()
     }
 
-    private fun writeCommand(command: ByteArray, label: String, showSubmittedState: Boolean = true): Boolean {
+    private fun enqueueControl(command: Control): Boolean {
+        if (gatt == null || writeCharacteristic == null) return false
+        controls.addLast(command)
+        pumpControl()
+        return pendingControl != null || controls.isNotEmpty()
+    }
+    private fun finishControl() {
+        if (!controlWritten || !controlReply) return
+        val done = pendingControl ?: return
+        handler.removeCallbacks(controlTimeout)
+        pendingControl = null
+        Log.i(TAG, "CONTROL_ACK ${done.label}")
+        done.success()
+        pumpControl()
+    }
+    private fun failControl(reason: String) {
+        val label = pendingControl?.label ?: "腕带命令"
+        handler.removeCallbacks(controlTimeout)
+        pendingControl = null; controls.clear(); collectionActive = false
+        Log.e(TAG, "CONTROL_FAILED $label: $reason")
+        callback.onWristbandError("$label：$reason")
+    }
+    private fun pumpControl() {
+        if (pendingControl != null || controls.isEmpty()) return
+        val next = controls.removeFirst()
+        pendingControl = next; controlWritten = false; controlReply = false
+        Log.i(TAG, "CONTROL_REQUEST ${next.label}")
+        handler.postDelayed(controlTimeout, 5000)
+        if (!submitControl(next.bytes, next.label)) failControl("写入未能提交")
+    }
+    private fun submitControl(command: ByteArray, label: String): Boolean {
         val currentGatt = gatt
         val characteristic = writeCharacteristic
         if (currentGatt == null || characteristic == null) {
@@ -274,7 +359,6 @@ class WristbandBleClient(
         characteristic.value = command
         val submitted = currentGatt.writeCharacteristic(characteristic)
         if (!submitted) callback.onWristbandError("${label}命令未能提交")
-        else if (showSubmittedState) callback.onWristbandStateChanged("${label}命令已发送", true)
         return submitted
     }
 
@@ -331,6 +415,7 @@ class WristbandBleClient(
     }
 
     private fun closeGattOnly() {
+        resetControls()
         gatt?.close()
         gatt = null
         notifyCharacteristic = null
@@ -354,7 +439,6 @@ class WristbandBleClient(
         private const val TAG = "WristbandBleClient"
         private const val SCAN_DURATION_MS = 10_000L
         private const val MTU_CALLBACK_TIMEOUT_MS = 1_500L
-        private const val TIME_SYNC_DELAY_MS = 400L
         private const val SERVICE_DISCOVERY_RETRY_MS = 500L
         private const val MAX_SERVICE_DISCOVERY_ATTEMPTS = 5
     }

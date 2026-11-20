@@ -1,0 +1,33 @@
+package com.example.platform.logic.heartrate
+
+import android.content.Context
+import android.os.Environment
+import android.os.SystemClock
+import java.io.File
+import java.util.UUID
+
+class HeartRateLoopRecorder(context: Context, config: HeartRateLoopConfig, mode: String, level: Int) {
+    val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
+        "tVNS/heart-rate-loop/loop_${System.currentTimeMillis()}_${UUID.randomUUID()}.csv")
+    private val writer: java.io.BufferedWriter
+    private var closed = false
+    init {
+        check(file.parentFile!!.mkdirs() || file.parentFile!!.isDirectory)
+        writer = file.bufferedWriter(Charsets.UTF_8)
+        writer.write("wall_time_ms,monotonic_ms,event,phase,sequence,ecg_received_ms,hr_bpm,rmssd_60s_ms,baseline_bpm,trigger_bpm,trigger_count,quality,detail,rmssd_status\n")
+        write("CONFIG $config; mode=$mode; level=$level", null, HeartRateLoop(config))
+    }
+    @Synchronized fun write(event: String, sample: TriggerEcgSample?, engine: HeartRateLoop) {
+        if (closed) return
+        val row = listOf(System.currentTimeMillis(), SystemClock.elapsedRealtime(), event, engine.phase,
+            sample?.sequence, sample?.receivedAtMs, sample?.heartRate, sample?.rmssd, engine.baseline,
+            engine.baseline?.plus(engine.config.riseBpm), engine.triggerCount, sample?.qualityIssue, engine.detail, sample?.rmssdStatus)
+        writer.write(row.joinToString(",") { value ->
+            "\"" + (value?.toString() ?: "").replace("\"", "\"\"") + "\""
+        } + "\n")
+        writer.flush()
+    }
+    @Synchronized fun close() {
+        if (!closed) { closed = true; writer.close() }
+    }
+}

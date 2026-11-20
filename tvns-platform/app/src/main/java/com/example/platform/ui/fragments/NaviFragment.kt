@@ -67,7 +67,7 @@ class NaviFragment : Fragment() {
 
         // 跳转到tVNS实验界面
         view.findViewById<MaterialCardView>(R.id.experiment_card).setOnClickListener {
-            mainActivity.onModeChanged(AppMode.EXPERIMENT)
+            mainActivity.showExperimentSelection()
         }
 
         view.findViewById<MaterialCardView>(R.id.records_card).setOnClickListener {

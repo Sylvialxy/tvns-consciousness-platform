@@ -9,16 +9,46 @@ import kotlinx.coroutines.*
 
 object Sj01Panel {
     fun show(activity: MainActivity, controller: TvnsController) {
+        fun dp(value:Int)=(value*activity.resources.displayMetrics.density).toInt()
+        fun background(color:String)=android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor(color));cornerRadius=dp(16).toFloat()
+        }
         val layout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 20, 32, 20)
+            setPadding(dp(16), dp(8), dp(16), dp(16))
+            setBackgroundColor(android.graphics.Color.parseColor("#F8FAFC"))
         }
-        val state = TextView(activity)
-        val message = TextView(activity)
+        fun label(title:String)=TextView(activity).apply {
+            text=title;textSize=13f;setTextColor(android.graphics.Color.parseColor("#1D4ED8"))
+            setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(12),0,dp(6));layout.addView(this)
+        }
+        label("设备实时状态")
+        val state = TextView(activity).apply {
+            textSize=16f;setTextColor(android.graphics.Color.parseColor("#0F172A"))
+            background=background("#EFF6FF");setPadding(dp(12),dp(10),dp(12),dp(10))
+        }
+        val message = TextView(activity).apply { textSize=12f;setTextColor(android.graphics.Color.parseColor("#475569"));setPadding(0,dp(6),0,0) }
         layout.addView(state); layout.addView(message)
-        fun button(label: String, action: () -> Unit) {
-            layout.addView(Button(activity).apply { text = label; setOnClickListener { action() } })
+        val heartbeat = TextView(activity).apply { textSize=12f;setTextColor(android.graphics.Color.parseColor("#64748B")) }
+        layout.addView(heartbeat)
+        fun button(label: String, action: () -> Unit):Button {
+            return com.google.android.material.button.MaterialButton(activity).apply {
+                val primary=label.startsWith("读取")||label.startsWith("设置")
+                val color=if(label=="停止") "#BE123C" else if(primary) "#2563EB" else "#E8EEF8"
+                text=label;textSize=14f;isAllCaps=false;cornerRadius=dp(12)
+                backgroundTintList=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor(color))
+                setTextColor(android.graphics.Color.parseColor(if(primary||label=="停止") "#FFFFFF" else "#1E40AF"))
+                layout.addView(this,LinearLayout.LayoutParams(-1,dp(48)));setOnClickListener { action() }
+            }
         }
+        fun paired(a:android.view.View,b:android.view.View) {
+            val index=layout.indexOfChild(a);layout.removeView(a);layout.removeView(b)
+            val row=LinearLayout(activity)
+            row.addView(a,LinearLayout.LayoutParams(0,dp(48),1f).apply { marginEnd=dp(4) })
+            row.addView(b,LinearLayout.LayoutParams(0,dp(48),1f).apply { marginStart=dp(4) })
+            layout.addView(row,index)
+        }
+        label("设备模式与参数")
         button("读取设备模式 / 编辑参数") {
             activity.lifecycleScope.launch {
                 try {
@@ -33,27 +63,41 @@ object Sj01Panel {
             }
         }
         button("刷新设备状态") { controller.refresh() }
-        button("暂停") { controller.pause(true) }
-        button("恢复") { controller.pause(false) }
+        label("刺激控制")
+        val pause=button("暂停") { controller.pause(true) }
+        val resume=button("恢复") { controller.pause(false) }
+        paired(pause,resume)
         button("停止") { controller.stop() }
+        label("刺激强度")
         val level = EditText(activity).apply {
-            hint = "刺激档位（整数）"
+            hint = "输入档位 0～${controller.maximumLevel}"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            textSize=16f;setTextColor(android.graphics.Color.parseColor("#0F172A"))
+            setHintTextColor(android.graphics.Color.parseColor("#64748B"))
+            background=background("#FFFFFF");setPadding(dp(12),dp(6),dp(12),dp(6))
         }
         layout.addView(level)
         button("设置档位") {
-            level.text.toString().toIntOrNull()?.let { controller.updateIntensity(it) }
+            val value=level.text.toString().toIntOrNull()
+            if(value==null||value !in 0..controller.maximumLevel)level.error="请输入0～${controller.maximumLevel}的整数档位" else controller.updateIntensity(value)
         }
         layout.addView(CheckBox(activity).apply {
+            textSize=12f;setTextColor(android.graphics.Color.parseColor("#475569"))
             text = "已向设备提供方确认当前固件支持 25 档"
             isChecked = controller.confirmed25LevelFirmware
-            setOnCheckedChangeListener { _, checked -> controller.confirmed25LevelFirmware = checked }
+            setOnCheckedChangeListener { _, checked -> controller.confirmed25LevelFirmware = checked;level.hint="输入档位 0～${controller.maximumLevel}" }
         })
-        val dialog = AlertDialog.Builder(activity).setTitle("SJ01 单通道控制")
+        val title=TextView(activity).apply {
+            text="刺激设备控制";textSize=21f;setTypeface(null,android.graphics.Typeface.BOLD)
+            setTextColor(android.graphics.Color.parseColor("#0F172A"));setPadding(dp(18),dp(18),dp(18),dp(8))
+            setBackgroundColor(android.graphics.Color.parseColor("#F8FAFC"))
+        }
+        val dialog = AlertDialog.Builder(activity).setCustomTitle(title)
             .setView(ScrollView(activity).apply { addView(layout) })
             .setPositiveButton("关闭", null).create()
         val job = activity.lifecycleScope.launch {
-            launch { controller.message.collect { message.text = it } }
+            launch { controller.heartbeat.collect { heartbeat.text = it.description().replace("SJ01","刺激设备") } }
+            launch { controller.message.collect { message.text = it.replace("SJ01","刺激设备") } }
             launch {
                 controller.status.collect { value ->
                     state.text = if (value == null) "设备状态未知" else
@@ -63,6 +107,9 @@ object Sj01Panel {
         }
         dialog.setOnDismissListener { job.cancel() }
         dialog.show()
+        dialog.window?.setBackgroundDrawable(background("#F8FAFC"))
+        dialog.window?.setLayout((activity.resources.displayMetrics.widthPixels*0.92).toInt().coerceAtMost(dp(620)),android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply { setTextColor(android.graphics.Color.parseColor("#2563EB"));textSize=14f }
         controller.refresh()
     }
 

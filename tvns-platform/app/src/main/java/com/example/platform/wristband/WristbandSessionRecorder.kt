@@ -19,6 +19,7 @@ class WristbandSessionRecorder(private val context: Context) {
     private var files: WristbandSessionFiles? = null
     private var ecgWriter: BufferedWriter? = null
     private var eventWriter: BufferedWriter? = null
+    private var notificationWriter: java.io.DataOutputStream? = null
     private var startTimeMs = 0L
     private var sampleIndex = 0L
 
@@ -44,9 +45,21 @@ class WristbandSessionRecorder(private val context: Context) {
             write("session_id,event_time_ms,event_type,device,result,details\n")
         }
         files = sessionFiles
+        // Versioned binary capture BEFORE parsing, filtering or voltage conversion.
+        // Big endian: magic WBECG001, then repeated [int64 wall_ms, int32 length, payload].
+        notificationWriter = java.io.DataOutputStream(File(root, "session_${sessionId}_notifications.bin").outputStream().buffered()).apply {
+            writeBytes("WBECG001")
+        }
         startTimeMs = now
         sampleIndex = 0
         return sessionFiles
+    }
+
+    @Synchronized
+    fun appendNotification(bytes: ByteArray, receivedTimeMs: Long = System.currentTimeMillis()) {
+        notificationWriter?.apply {
+            writeLong(receivedTimeMs); writeInt(bytes.size); write(bytes)
+        }
     }
 
     @Synchronized
@@ -90,6 +103,8 @@ class WristbandSessionRecorder(private val context: Context) {
     fun close() = stopInternal()
 
     private fun stopInternal() {
+        notificationWriter?.close()
+        notificationWriter = null
         ecgWriter?.flush()
         eventWriter?.flush()
         ecgWriter?.close()

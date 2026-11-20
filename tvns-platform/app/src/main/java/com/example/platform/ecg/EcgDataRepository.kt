@@ -6,6 +6,8 @@ import com.example.platform.logic.AppMode
 import com.example.platform.logic.strategy.InterventionStrategy
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.ArrayDeque
 
 
@@ -20,9 +22,15 @@ class EcgDataRepository private constructor() {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val wristbandAlgorithmNotch = BiquadNotchFilter(sampleRateHz = 250)
     private val wristbandResampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
+    private val triggerAnalyzer = TriggerEcgAnalyzer()
+    private val calculationMutex = Mutex()
+    @Volatile private var dataGeneration = 0L
+    private val wristIntegrity = WristEcgIntegrity()
+    private val _triggerFlow = MutableStateFlow<com.example.platform.logic.heartrate.TriggerEcgSample?>(null)
+    val triggerFlow = _triggerFlow.asStateFlow()
 
     // --- 状态控制 ---
-    private var currentMode = AppMode.IDLE
+    @Volatile private var currentMode = AppMode.IDLE
     private var currentStrategy = InterventionStrategy.NONE
 
     // 洗脱期控制 (用于预测模式)
@@ -294,7 +302,7 @@ class EcgDataRepository private constructor() {
 
         // 4. 策略专用计算 (Feedback Value，统一 5min)
         var feedbackValue = 0.0
-        var isValid = true
+        var isValid = uiRmssd.isFinite() && uiRmssd > 0
 
         when (currentStrategy) {
             InterventionStrategy.FIXED, InterventionStrategy.LOOP -> {
@@ -395,11 +403,27 @@ class EcgDataRepository private constructor() {
      * 显示和 CSV 保持腕带原生 250 Hz；算法分支经 50 Hz 陷波和 250→200 Hz
      * 重采样后送入旧指标算法。
      */
-    fun onWristbandSamplesReceived(samplesMv: DoubleArray) {
+    @Synchronized fun onWristbandSamplesReceived(samplesMv: DoubleArray, continuous: Boolean = true) {
         if (currentMode == AppMode.IDLE || samplesMv.isEmpty()) return
+        if (!continuous) {
+            // Never join RR intervals across a packet gap or a collection restart.
+            clearData()
+        }
         // BLE 回调按包到达顺序执行；滤波与重采样在此同步完成，避免多个协程改变包顺序。
         val algorithmInputMv = wristbandAlgorithmNotch.process(samplesMv)
         val resampledMv = wristbandResampler.process(algorithmInputMv)
+        if (currentMode == AppMode.HEART_RATE_TRIGGER) {
+            val result = triggerAnalyzer.accept(resampledMv, android.os.SystemClock.elapsedRealtime(),
+                wristIntegrity.accept(samplesMv))
+            if (result != null) _triggerFlow.value = result
+            scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
+            return
+        }
+        if (wristIntegrity.accept(samplesMv) != null) {
+            clearData()
+            scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
+            return
+        }
         val rawEquivalent = resampledMv.map { (it * VOLTAGE_SCALE).toInt() }
         synchronized(rawDataBuffer) {
             rawDataBuffer.addAll(rawEquivalent)
@@ -409,10 +433,15 @@ class EcgDataRepository private constructor() {
         val shouldCalculate = processCounter >= CALC_INTERVAL
         if (shouldCalculate) processCounter %= CALC_INTERVAL
 
+        val generation = dataGeneration
         scope.launch {
             // 显示保持腕带原始 250 Hz；EcgView 使用独立显示滤波，CSV 不受影响。
             _waveformFlow.emit(samplesMv.copyOf())
-            if (shouldCalculate) dispatchCalculation()
+            if (shouldCalculate) calculationMutex.withLock {
+                if (generation == dataGeneration) dispatchCalculation()
+                // A reset during calculation must not resurrect stale measurements.
+                if (generation != dataGeneration) _metricsFlow.value = EcgMetricsState()
+            }
         }
     }
 
@@ -428,7 +457,11 @@ class EcgDataRepository private constructor() {
         }
     }
 
-    fun clearData() {
+    @Synchronized fun clearData() {
+        dataGeneration++
+        triggerAnalyzer.reset()
+        wristIntegrity.reset()
+        _triggerFlow.value = null
         synchronized(rawDataBuffer) { rawDataBuffer.clear() }
         processCounter = 0
         experimentUiUpdateCounter = 0

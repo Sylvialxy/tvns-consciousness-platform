@@ -23,7 +23,6 @@ import com.github.mikephil.charting.interfaces.datasets.ILineDataSet
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.launch
 
-import java.util.Random
 
 class TVNSFragment : Fragment(R.layout.fragment_tvns) {
 
@@ -44,6 +43,7 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
     // 图表数据
     private lateinit var lineData: LineData
     private lateinit var dataSet: LineDataSet
+    private var chartStartedAtMs = 0L
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -67,7 +67,7 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
                     btnStart.isEnabled = state != null && state.state == com.example.platform.sj01.TherapyState.IDLE
                     btnStop.isEnabled = state != null
                     view.findViewById<TextView>(R.id.sj01_device_status).text =
-                        if (state == null) "SJ01 未就绪，请先连接设备" else
+                        if (state == null) "刺激设备 未就绪，请先连接设备" else
                             "${state.state.label} · 模式 ${state.modeId} · 实际 ${state.intensity} 档 · 剩余 ${state.remainingSeconds} 秒"
                     if (state != null) currentView.setIntensity(state.intensity.toFloat())
                 }
@@ -121,7 +121,8 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
     private fun initChart() {
         // 使用 apply 块配置图表
         lineChart.apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(248, 250, 252))
+            setNoDataTextColor(Color.rgb(100, 116, 139))
             setVisibleXRangeMaximum(400f)
             isDoubleTapToZoomEnabled = false
             description.isEnabled = false
@@ -138,8 +139,11 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             }
             axisLeft.apply {
                 setDrawAxisLine(false)
-                setDrawGridLines(false)
-                setDrawLabels(false)
+                setDrawGridLines(true)
+                gridColor = Color.rgb(226, 232, 240)
+                textColor = Color.rgb(100, 116, 139)
+                axisMinimum = 0f
+                setDrawLabels(true)
             }
             axisRight.apply {
                 setDrawGridLines(false)
@@ -147,20 +151,23 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             }
         }
 
-        // 创建初始模拟数据
+        // Only measured values may appear in the research chart.
         val entries = ArrayList<Entry>()
-        val random = Random()
-        for (i in 0 until 20) {
-            val yValue = random.nextFloat() * 20
-            entries.add(Entry(i.toFloat(), yValue))
-        }
+        lineChart.setNoDataText("等待有效 RMSSD 数据（5 分钟窗口）")
+        chartStartedAtMs = android.os.SystemClock.elapsedRealtime()
 
-        dataSet = LineDataSet(entries, "HRV(RMSSD) Over Time").apply {
-            color = Color.BLACK
-            lineWidth = 3.2f
-            setDrawCircles(false)
+        dataSet = LineDataSet(entries, "实测 RMSSD（ms）· 5 分钟窗口").apply {
+            color = Color.rgb(37, 99, 235)
+            lineWidth = 2.2f
+            setDrawCircles(true)
+            circleRadius = 2f
+            setCircleColor(Color.rgb(37, 99, 235))
+            setDrawCircleHole(false)
+            setDrawFilled(true)
+            fillColor = Color.rgb(191, 219, 254)
+            fillAlpha = 65
             setDrawValues(false)
-            mode = LineDataSet.Mode.CUBIC_BEZIER
+            mode = LineDataSet.Mode.LINEAR
         }
 
         lineData = LineData(listOf<ILineDataSet>(dataSet))
@@ -172,29 +179,40 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
     * 这个方法建议封装到 VM 内部
     * */
     private fun addEntry(value: Float) {
+        if (!value.isFinite() || value <= 0f) {
+            dataSet.clear()
+            lineData.notifyDataChanged()
+            lineChart.notifyDataSetChanged()
+            lineChart.invalidate()
+            return
+        }
         lineData.notifyDataChanged() // 通知数据对象改变
         lineChart.notifyDataSetChanged() // 通知图表控件改变
 
         val maxCount = 25
         lineChart.setVisibleXRangeMaximum(maxCount.toFloat())
 
-        if (dataSet.entryCount == maxCount) {
+        if (dataSet.entryCount >= maxCount) {
             dataSet.removeFirst()
-            // 移动所有点的 x 坐标
-            for (entry in dataSet.values) {
-                entry.x -= 1
-            }
         }
 
-        val entry = Entry(dataSet.entryCount.toFloat(), value)
+        val elapsedSeconds = (android.os.SystemClock.elapsedRealtime() - chartStartedAtMs) / 1000f
+        val entry = Entry(elapsedSeconds, value)
         lineData.addEntry(entry, 0)
+        lineData.notifyDataChanged()
+        lineChart.notifyDataSetChanged()
 
-        lineChart.moveViewToX(lineData.entryCount.toFloat())
+        lineChart.moveViewToX(elapsedSeconds)
         lineChart.invalidate()
         lineChart.fitScreen()
     }
 
     private fun updateLFHFRatio(lf: Float, hf: Float) {
+        if (!lf.isFinite() || !hf.isFinite() || lf <= 0f || hf <= 0f) {
+            lfhProgressView.setData(0f, 0f, false)
+            ratioText.text = "--（等待有效 5 分钟窗口）"
+            return
+        }
         lfhProgressView.setData(lf,hf,false)
         val ratio = lfhProgressView.getRatio()
         // 使用 Kotlin 原生的字符串格式化，%.2f 表示保留两位小数的浮点数

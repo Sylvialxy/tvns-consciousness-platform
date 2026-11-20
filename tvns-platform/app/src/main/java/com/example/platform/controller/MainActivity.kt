@@ -70,6 +70,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     private var currentMode = AppMode.IDLE
     private var wristbandPermissionRequestPending = false
+    private var triggerLastWristbandSequence: Int? = null
 
     // 声明 Controller
     lateinit var tvnsController: TvnsController
@@ -188,6 +189,10 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         loadFragment(presetFragment)
     }
 
+    fun showExperimentSelection() {
+        loadFragment(com.example.platform.ui.fragments.ExperimentSelectionFragment())
+    }
+
     fun showTreatmentRecordsFragment() {
         loadFragment(treatmentRecordsFragment)
     }
@@ -204,6 +209,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
             AppMode.HRVB -> loadFragment(hrvbFragment)
             AppMode.tVNS -> loadFragment(tvnsFragment)
             AppMode.EXPERIMENT -> loadFragment(experimentFragment)
+            AppMode.HEART_RATE_TRIGGER -> loadFragment(com.example.platform.ui.fragments.HeartRateLoopFragment())
             AppMode.IDLE -> {
                 mainViewModel.repository.switchMode(AppMode.IDLE) // 确保退回空闲
             }
@@ -253,6 +259,20 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     // --- 采集与传输控制 ---
+
+    fun isWristbandCollecting(): Boolean = wristbandClient.isCollecting()
+
+    fun disconnectWristband() {
+        if (wristbandClient.isCollecting()) ctrlECGCollect(false)
+        wristbandClient.disconnect()
+    }
+
+    suspend fun disconnectStimulatorConfirmed() {
+        tvnsController.stopAndConfirmManual()
+        bluetoothClient.close()
+        tvnsController.disconnected()
+        onDisconnected()
+    }
 
     fun ctrlECGCollect(turnOn: Boolean) {
         if (turnOn) {
@@ -416,6 +436,8 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandStateChanged(state: String, connected: Boolean) {
+        runCatching { wristbandRecorder.writeEvent("WRISTBAND_STATE", "WRISTBAND", if (connected) "CONNECTED" else "DISCONNECTED", state) }
+        if (!connected) triggerLastWristbandSequence = null
         deviceViewModel.setWristbandStatus(state)
         deviceViewModel.setDevice1Connected(connected)
     }
@@ -426,6 +448,8 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandData(data: ByteArray, packetCount: Long, byteCount: Long) {
+        try { wristbandRecorder.appendNotification(data) }
+        catch (error: Exception) { deviceViewModel.setWristbandRecordingStatus("原始蓝牙记录失败：${error.message}") }
         deviceViewModel.setWristbandStatistics(packetCount, byteCount)
         val preview = data.take(24).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
         deviceViewModel.setWristbandLatestHex(if (data.size > 24) "$preview …" else preview)
@@ -441,7 +465,10 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandEcgFrame(frame: WristbandEcgFrame, receivedTimeMs: Long) {
-        mainViewModel.pushWristbandWaveform(frame.millivoltSamples)
+        val previous = triggerLastWristbandSequence
+        val continuous = previous == null || frame.sequence == (previous + 1) % 256
+        triggerLastWristbandSequence = frame.sequence
+        mainViewModel.pushWristbandWaveform(frame.millivoltSamples, continuous)
         try {
             wristbandRecorder.appendFrame(frame, receivedTimeMs)
         } catch (error: Exception) {
@@ -450,6 +477,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandError(message: String) {
+        runCatching { wristbandRecorder.writeEvent("WRISTBAND_ERROR", "WRISTBAND", "FAILED", message) }
         deviceViewModel.setWristbandStatus(message)
         runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     }

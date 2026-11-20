@@ -218,8 +218,8 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
                             "基线期不输出刺激 · 干预计划档位 ${selectedLevel} 档"
                         else "滑块显示设备实际档位，调整后等待设备确认"
                     requireView().findViewById<TextView>(R.id.experiment_device_status).text =
-                        if (state == null) "SJ01 未就绪，请连接刺激设备" else
-                            "SJ01 ${state.state.label} · 模式 ${state.modeId} · 实际 ${state.intensity} 档 · 剩余 ${state.remainingSeconds} 秒"
+                        if (state == null) "刺激设备 未就绪，请连接刺激设备" else
+                            "刺激设备 ${state.state.label} · 模式 ${state.modeId} · 实际 ${state.intensity} 档 · 剩余 ${state.remainingSeconds} 秒"
                     if (state == null && currentPhase != ExperimentPhase.IDLE && currentPhase != ExperimentPhase.COMPLETE) {
                         stopExperiment()
                     }
@@ -270,7 +270,7 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
         if (currentPhase != ExperimentPhase.IDLE) return
         val state = mainActivity.tvnsController.status.value
         if (state == null || state.state != com.example.platform.sj01.TherapyState.IDLE || testActive) {
-            Toast.makeText(context, "请连接 SJ01，并先停止已有刺激", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "请连接 刺激设备，并先停止已有刺激", Toast.LENGTH_LONG).show()
             return
         }
         if (selectedLevel !in 1..mainActivity.tvnsController.maximumLevel) {
@@ -549,13 +549,19 @@ class ExperimentFragment : Fragment(R.layout.fragment_experiment) {
     // ==================== UI 更新 ====================
 
     private fun updateRmssdDisplay(rmssd: Double) {
-        if (rmssd > 0) {
+        if (rmssd.isFinite() && rmssd > 0) {
             rmssdText.text = String.format("%.1f", rmssd)
+        } else {
+            rmssdText.text = "--"
         }
     }
 
     private fun collectRmssdData(rmssd: Double, feedbackRmssd: Double) {
-        if (rmssd <= 0) return
+        if (!rmssd.isFinite() || rmssd <= 0 || !feedbackRmssd.isFinite() || feedbackRmssd <= 0) {
+            baselineFeedbackRmssd = 0.0
+            interventionFeedbackRmssd = 0.0
+            return
+        }
 
         val now = System.currentTimeMillis()
         val phaseStr = when (currentPhase) {

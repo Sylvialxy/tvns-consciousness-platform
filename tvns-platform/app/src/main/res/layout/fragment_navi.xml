@@ -277,7 +277,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="5 分钟基线  ·  20 分钟干预  ·  5 分钟后基线"
+                        android:text="心率触发闭环联调  ·  RMSSD 分段实验"
                         android:textColor="#EDE9FE"
                         android:textSize="13sp" />
                 </LinearLayout>

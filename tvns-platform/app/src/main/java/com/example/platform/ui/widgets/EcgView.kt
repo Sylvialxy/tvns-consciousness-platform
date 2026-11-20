@@ -8,16 +8,14 @@ import android.graphics.Path
 import android.util.AttributeSet
 import android.view.Choreographer
 import android.view.View
-import com.example.platform.ecg.BiquadNotchFilter
+import com.example.platform.ecg.EcgDisplayFilter
 import java.util.concurrent.ConcurrentLinkedQueue
-import kotlin.math.PI
-import kotlin.math.exp
 
 /**
  * ECG 实时监测波形显示控件（开发与科研观察用途）
  *
  * 显示链路:
- *   原始mV → 0.5Hz高通 → 50Hz陷波 → 40Hz低通 → 自适应Y轴 → 绘制
+ *   原始mV → 四阶0.5Hz高通 → 两节50Hz陷波 → 四阶45Hz低通 → 自适应Y轴
  *
  * 特性:
  *   - 双缓冲数据池：蓝牙批量包 → 恒速取样，消除帧间跳跃
@@ -30,7 +28,7 @@ class EcgView @JvmOverloads constructor(
 
     // --- 配置参数 ---
     private var sampleRate = 200
-    private val windowSeconds = 10
+    private val windowSeconds = 5
     private val maxPointCount: Int get() = sampleRate * windowSeconds
 
     // --- 双缓冲数据池 ---
@@ -50,6 +48,10 @@ class EcgView @JvmOverloads constructor(
     private val gridPaint = Paint().apply { color = Color.parseColor("#E8E8E8"); strokeWidth = 1f }
     private val boldGridPaint = Paint().apply { color = Color.parseColor("#C0C0C0"); strokeWidth = 1.5f }
     private val bgPaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
+    private val scalePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#64748B")
+        textSize = 11f * resources.displayMetrics.scaledDensity
+    }
 
     // --- Y 轴 ---
     private var yMax = 1.0f
@@ -57,30 +59,8 @@ class EcgView @JvmOverloads constructor(
     private var adaptiveYMax = 1.0
     private var adaptiveYMin = -0.5
 
-    // =========================================================================
-    // 0.5-40Hz 监测显示滤波器
-    // =========================================================================
-    //
-    // [1] 0.5Hz 一阶 IIR 高通 —— 去除呼吸基线漂移
-    //     差分方程: y[n] = α_hp · (y[n-1] + x[n] - x[n-1])
-    //     α_hp = 1 / (1 + 2π·fc/fs),  fc=0.5, fs=200  →  α ≈ 0.9843
-    //
-    // [2] 40Hz 一阶 IIR 低通 —— 去除高频噪声 + 抑制高通振铃
-    //     差分方程: y[n] = α_lp · x[n] + (1 - α_lp) · y[n-1]
-    //     α_lp = 1 - exp(-2π·fc/fs),  fc=40, fs=200  →  α ≈ 0.7165
-    //
-    // 初始化策略: 第一个样本 x[0] 时，令 y_hp[0]=0, y_lp[0]=0,
-    //             从第二个样本起正常运行，避免 DC 瞬态。
-    // =========================================================================
-
-    private val hpAlpha: Double get() = 1.0 / (1.0 + 2.0 * PI * 0.5 / sampleRate)
-    private val lpAlpha: Double get() = 1.0 - exp(-2.0 * PI * 40.0 / sampleRate)
-
-    // 滤波器状态 (null = 未初始化)
-    private var hpPrevIn: Double? = null    // x[n-1]
-    private var hpPrevOut: Double? = null   // y_hp[n-1]
-    private var lpPrevOut: Double? = null   // y_lp[n-1]
-    private var displayNotch = BiquadNotchFilter(sampleRateHz = sampleRate)
+    // Display-only cascade; independent from physiological analysis.
+    private var displayFilter = EcgDisplayFilter(sampleRate)
 
     // --- 帧同步 ---
     private var lastFrameTime = 0L
@@ -106,32 +86,7 @@ class EcgView @JvmOverloads constructor(
             for (i in 0 until pointsToTake) {
                 val rawValue = rawDataQueue.poll() ?: break
 
-                // --- 0.5Hz 高通滤波 ---
-                val hpOut: Double
-                if (hpPrevIn == null) {
-                    // 第一个样本: 记录 DC 参考, 输出 0
-                    hpPrevIn = rawValue
-                    hpPrevOut = 0.0
-                    hpOut = 0.0
-                } else {
-                    hpOut = hpAlpha * (hpPrevOut!! + rawValue - hpPrevIn!!)
-                    hpPrevIn = rawValue
-                    hpPrevOut = hpOut
-                }
-
-                // --- 50Hz 陷波：抑制电源、接地和共模耦合造成的工频干扰 ---
-                val notchOut = displayNotch.process(hpOut)
-
-                // --- 40Hz 低通滤波 ---
-                val lpOut: Double
-                if (lpPrevOut == null) {
-                    lpOut = notchOut
-                } else {
-                    lpOut = lpAlpha * notchOut + (1.0 - lpAlpha) * lpPrevOut!!
-                }
-                lpPrevOut = lpOut
-
-                displayQueue.add(lpOut)
+                displayQueue.add(rawValue)
                 needInvalidate = true
 
                 while (displayQueue.size > maxPointCount) {
@@ -148,7 +103,8 @@ class EcgView @JvmOverloads constructor(
     }
 
     fun addDataList(values: List<Double>) {
-        rawDataQueue.addAll(values)
+        // Filter every sample before limiting the rendering backlog.
+        rawDataQueue.addAll(values.map { displayFilter.process(it) })
         while (rawDataQueue.size > sampleRate * 2) {
             rawDataQueue.poll()
         }
@@ -159,7 +115,7 @@ class EcgView @JvmOverloads constructor(
         require(hz > 0) { "采样率必须大于 0" }
         if (sampleRate == hz) return
         sampleRate = hz
-        displayNotch = BiquadNotchFilter(sampleRateHz = sampleRate)
+        displayFilter = EcgDisplayFilter(sampleRate)
         rawDataQueue.clear()
         displayQueue.clear()
         fractionalPoints = 0.0
@@ -186,10 +142,7 @@ class EcgView @JvmOverloads constructor(
     }
 
     private fun resetFilters() {
-        hpPrevIn = null
-        hpPrevOut = null
-        lpPrevOut = null
-        displayNotch.reset()
+        displayFilter.reset()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -214,10 +167,12 @@ class EcgView @JvmOverloads constructor(
             if (p < dataMin) dataMin = p
         }
 
-        val dataSpan = (dataMax - dataMin).coerceAtLeast(0.01)
+        // Do not magnify disconnected-input micro-noise into a full-height trace.
+        val dataSpan = (dataMax - dataMin).coerceAtLeast(1.0)
+        val center = (dataMax + dataMin) / 2.0
         val margin = dataSpan * 0.3
-        val targetMax = dataMax + margin
-        val targetMin = dataMin - margin
+        val targetMax = center + dataSpan / 2.0 + margin
+        val targetMin = center - dataSpan / 2.0 - margin
 
         // 扩大快(α=0.15)、缩小慢(α=0.02)，避免Y轴抖动
         val adaptUp = 0.15
@@ -253,6 +208,8 @@ class EcgView @JvmOverloads constructor(
             mPath.lineTo(screenPoints[i * 2], screenPoints[i * 2 + 1])
         }
         canvas.drawPath(mPath, wavePaint)
+        canvas.drawText("显示 0.5–45Hz · ${windowSeconds}秒 · 跨度 %.2f mV".format(yMax - yMin),
+            8f * resources.displayMetrics.density, height - 8f * resources.displayMetrics.density, scalePaint)
     }
 
     private fun drawGrid(canvas: Canvas, w: Float, h: Float) {

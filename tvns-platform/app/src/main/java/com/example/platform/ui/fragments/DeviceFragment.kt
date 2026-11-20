@@ -11,6 +11,11 @@ import com.example.platform.controller.MainActivity
 import com.example.platform.viewmodel.DeviceViewModel
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.ChipGroup
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 // 1. 直接在构造函数中传入 layout ID，省去 onCreateView
 class DeviceFragment : Fragment(R.layout.fragment_device) {
@@ -30,6 +35,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private lateinit var btnBluetoothScan: MaterialButton
     private lateinit var btnConnectECG: MaterialButton
     private lateinit var btnConnectVNS: MaterialButton
+    private lateinit var btnDisconnectVNS: MaterialButton
     private lateinit var btnCollect: MaterialButton
     private lateinit var btnStopCollect: MaterialButton
     private lateinit var channelChipGroup: ChipGroup
@@ -49,7 +55,73 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         initView(view)
         initEvent()
         channelChipGroup.visibility = View.GONE
-        btnConnectVNS.text = "连接 / 配置 SJ01"
+        btnConnectVNS.text = "连接 / 配置刺激设备"
+        fun filled(button: MaterialButton, color: String) {
+            button.backgroundTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(androidx.core.graphics.ColorUtils.blendARGB(android.graphics.Color.parseColor(color),android.graphics.Color.WHITE,0.90f), android.graphics.Color.parseColor(color)))
+            button.setTextColor(android.content.res.ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),
+                intArrayOf(android.graphics.Color.parseColor(color),android.graphics.Color.WHITE)))
+            button.strokeWidth = 0
+            button.cornerRadius = (12 * resources.displayMetrics.density).toInt()
+            button.isAllCaps = false
+        }
+        filled(btnConnectECG, "#2563EB")
+        filled(btnConnectVNS, "#2563EB")
+        filled(btnCollect, "#0F766E")
+        filled(btnStopCollect, "#BE123C")
+        filled(btnBluetoothScan, "#334155")
+        btnBluetoothScan.visibility = View.GONE
+        btnDisconnectVNS = MaterialButton(requireContext()).apply {
+            text = "停止并断开连接"
+            visibility = View.GONE
+            (btnConnectVNS.parent as android.widget.LinearLayout).addView(this,
+                android.widget.LinearLayout.LayoutParams(-1, -2))
+        }
+        filled(btnDisconnectVNS, "#BE123C")
+        btnDisconnectVNS.setOnClickListener {
+            btnDisconnectVNS.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.launch {
+                try { mainActivity.disconnectStimulatorConfirmed() }
+                catch (error: Exception) {
+                    android.widget.Toast.makeText(context, "未断开：${error.message}", android.widget.Toast.LENGTH_LONG).show()
+                } finally { btnDisconnectVNS.isEnabled = true }
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    val wristConnected = viewModel.device1Connected.value == true
+                    val collecting = mainActivity.isWristbandCollecting()
+                    btnConnectECG.text = if (wristConnected) "断开腕带" else "连接腕带"
+                    btnCollect.isEnabled = wristConnected && !collecting
+                    btnStopCollect.isEnabled = wristConnected && collecting
+                    device1Connected.text = if (wristConnected && collecting) "采集中" else if (wristConnected) "已连接" else "未连接"
+                    val stimConnected = mainActivity.tvnsController.status.value != null
+                    btnConnectVNS.text = if (stimConnected) "配置刺激设备" else "连接刺激设备"
+                    btnDisconnectVNS.visibility = if (stimConnected) View.VISIBLE else View.GONE
+                    device2Connected.text = if (stimConnected) "已连接" else "未连接"
+                    statusColor(device2Connected, stimConnected)
+                    delay(500)
+                }
+            }
+        }
+        btnBluetoothScan.iconTint = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+        // Diagnostic payloads remain available without filling the presentation screen.
+        val diagnostics = listOf(wristbandStatistics, wristbandLatestHex, wristbandEcgStatistics, wristbandRecordingStatus)
+        diagnostics.forEach { it.visibility = View.GONE }
+        val parent = wristbandStatus.parent as android.widget.LinearLayout
+        parent.addView(TextView(requireContext()).apply {
+            text = "查看采集详情 ▾"; textSize = 12f
+            setTextColor(android.graphics.Color.parseColor("#2563EB"))
+            setPadding(0, 12, 0, 12)
+            setOnClickListener {
+                val show = diagnostics.first().visibility != View.VISIBLE
+                diagnostics.forEach { it.visibility = if (show) View.VISIBLE else View.GONE }
+                text = if (show) "收起采集详情 ▴" else "查看采集详情 ▾"
+            }
+        })
     }
 
     private fun initView(view: View) {
@@ -81,7 +153,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private fun initEvent() {
         // Lambda 表达式简化点击事件
         btnBluetoothScan.setOnClickListener { mainActivity.checkAndRequestPermissions() }
-        btnConnectECG.setOnClickListener { mainActivity.connectECGDevice() }
+        btnConnectECG.setOnClickListener {
+            if (viewModel.device1Connected.value == true) mainActivity.disconnectWristband()
+            else mainActivity.connectECGDevice()
+        }
         btnConnectVNS.setOnClickListener { mainActivity.connectVNSDevice() }
 
         channelChipGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -121,16 +196,25 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         // Device 1 状态
         viewModel.device1Online.observe(viewLifecycleOwner) { isOnline ->
                 // 这里自动处理了空安全，如果 isOnline 是 null，elvis 表达式会处理或者 == true 为 false
-                device1State.text = if (isOnline == true) "设备在线" else "设备离线"
+                device1State.text = if (isOnline == true) "已发现" else "未发现"
+                statusColor(device1State, isOnline == true)
         }
 
         viewModel.device1Connected.observe(viewLifecycleOwner) { isConnected ->
                 device1Connected.text = if (isConnected == true) "已连接" else "未连接"
+                statusColor(device1Connected, isConnected == true)
                 btnCollect.isEnabled = isConnected == true
                 btnStopCollect.isEnabled = isConnected == true
         }
 
-        viewModel.wristbandStatus.observe(viewLifecycleOwner) { wristbandStatus.text = it }
+        viewModel.wristbandStatus.observe(viewLifecycleOwner) {
+            wristbandStatus.text = it.substringBefore('（')
+            wristbandStatus.contentDescription = it
+        }
+        viewModel.device2Name.observe(viewLifecycleOwner) { name ->
+            requireView().findViewById<TextView>(R.id.stimulation_device_name).text =
+                name?.takeIf { it.isNotBlank() }?.let { "设备：$it" } ?: "连接后查看设备参数与状态"
+        }
         viewModel.wristbandStatistics.observe(viewLifecycleOwner) { wristbandStatistics.text = it }
         viewModel.wristbandLatestHex.observe(viewLifecycleOwner) { wristbandLatestHex.text = it }
         viewModel.wristbandEcgStatistics.observe(viewLifecycleOwner) { wristbandEcgStatistics.text = it }
@@ -138,11 +222,24 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
         // Device 2 状态
         viewModel.device2Online.observe(viewLifecycleOwner) { isOnline ->
-                device2State.text = if (isOnline == true) "设备在线" else "设备离线"
+                device2State.text = if (isOnline == true) "已发现" else "未发现"
+                statusColor(device2State, isOnline == true)
         }
 
         viewModel.device2Connected.observe(viewLifecycleOwner) { isConnected ->
                 device2Connected.text = if (isConnected == true) "已连接" else "未连接"
+                statusColor(device2Connected, isConnected == true)
         }
+    }
+    private fun statusColor(label: TextView, positive: Boolean) {
+        label.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 16 * resources.displayMetrics.density
+            setColor(android.graphics.Color.parseColor(if (positive) "#DCFCE7" else "#FFF1F2"))
+            setStroke((resources.displayMetrics.density).toInt().coerceAtLeast(1),
+                android.graphics.Color.parseColor(if (positive) "#86EFAC" else "#FECDD3"))
+        }
+        label.setTextColor(android.graphics.Color.parseColor(if (positive) "#166534" else "#9F1239"))
+        label.elevation = 0f
+        label.translationZ = 0f
     }
 }

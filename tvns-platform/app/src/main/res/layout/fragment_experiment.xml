@@ -435,7 +435,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:padding="8dp"
-                android:text="SJ01 状态未知" />
+                android:text="刺激设备 状态未知" />
             <TextView
                 android:id="@+id/experiment_operation_status"
                 android:layout_width="match_parent"
@@ -451,7 +451,7 @@
                 android:id="@+id/btn_experiment_device_config"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="连接 / 配置 SJ01" />
+                android:text="连接 / 配置 刺激设备" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 

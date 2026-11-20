@@ -5,6 +5,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="#F4F7FC"
     android:paddingHorizontal="16dp"
     android:paddingVertical="24dp"
     tools:context=".ui.fragments.DeviceFragment">
@@ -15,8 +16,8 @@
         android:layout_height="0dp"
         app:layout_constraintHeight_percent="0.3"
         android:layout_marginTop="16dp"
-        app:cardBackgroundColor="@color/device_card_ecg_background"
-        app:cardCornerRadius="12dp"
+        app:cardBackgroundColor="#FFFFFF"
+        app:cardCornerRadius="18dp"
         app:cardElevation="2dp"
         app:layout_constraintBottom_toTopOf="@id/divider"
         app:layout_constraintEnd_toEndOf="parent"
@@ -192,7 +193,7 @@
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:layout_marginTop="8dp"
-        app:cardBackgroundColor="@color/device_card_tvns_background"
+        app:cardBackgroundColor="#FFFFFF"
         app:cardCornerRadius="12dp"
         app:cardElevation="2dp"
         app:layout_constraintEnd_toEndOf="parent"
@@ -259,21 +260,22 @@
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btn_connect_device2"
                     style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="140dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="center_horizontal"
-                    android:text="连接设备"
+                    android:text="连接 / 配置刺激设备"
                     android:textSize="14sp"
                     android:textColor="@color/dark_purple"
                     app:strokeColor="@color/md_theme_primary"
                     app:strokeWidth="2dp" />
 
                 <TextView
+                    android:id="@+id/stimulation_device_name"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:layout_gravity="center_horizontal"
-                    android:text="输出通道"
+                    android:text="连接后查看设备参数与状态"
                     android:textColor="@color/md_theme_onSurface"
                     android:textSize="14sp" />
 
