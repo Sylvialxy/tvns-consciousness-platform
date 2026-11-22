@@ -285,7 +285,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         val expected = generation
         mutex.withLock {
             check(loopOwner === lease.token && bluetoothClient.isReady) { "闭环连接已失效" }
-            require(level in 1..maximumLevel) { "请选择有效非零档位" }
+            require(level in 0..maximumLevel) { "档位须为0～$maximumLevel" }
             try {
                 val before = readStatus()
                 check(before.state == TherapyState.IDLE && before.modeId == lease.modeId) { "设备模式或运行状态已改变" }
@@ -331,7 +331,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 beforeSwitch(tracked("切换前状态查询 0x10") { readStatus() })
                 valid()
                 val target = latestLevel()
-                require(target in 1..maximumLevel)
+                require(target in 0..maximumLevel)
                 val stopping = tracked("停止前状态查询 0x10") { readStatus() }
                 tracked("停止当前模式 0x12") { result(0x12, Sj01Protocol.control(false, stopping.modeId), 12) }
                 check(tracked("停止回读 0x10") { readStatus() }.state == TherapyState.IDLE) { "停止尚未确认" }
@@ -363,7 +363,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         val expected = generation
         mutex.withLock {
             check(loopOwner === lease.token && bluetoothClient.isReady && expected == generation) { "调档已取消或连接失效" }
-            require(level in 1..maximumLevel)
+            require(level in 0..maximumLevel)
             val before = readStatus()
             check(before.state == TherapyState.RUNNING && before.modeId == modeId) { "模式正在切换，请稍后调档" }
             check(expected == generation) { "调档已取消" }

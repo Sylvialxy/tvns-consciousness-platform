@@ -8,21 +8,24 @@ import kotlin.math.sqrt
 /** Receives the existing 200 Hz filtered/resampled wrist ECG stream in packet order. */
 class TriggerEcgAnalyzer {
     private val buffer = ArrayDeque<Double>()
+    private val invalidSource = ArrayDeque<Boolean>()
     private var sampleCount = 0
     private var sequence = 0L
     private var cachedRmssd: Double? = null
     private var rmssdCounter = 0
-    private var sourceInvalidUntil = 0L
+    private var totalSamples = 0L
+    private val heartRateEstimator = TemporalHeartRateEstimator()
 
     @Synchronized fun reset() {
-        buffer.clear(); sampleCount = 0; cachedRmssd = null; rmssdCounter = 0; sourceInvalidUntil = 0
+        buffer.clear(); invalidSource.clear(); sampleCount = 0; cachedRmssd = null; rmssdCounter = 0
+        totalSamples = 0; heartRateEstimator.reset()
         // Sequence remains monotonic across collection gaps and resets.
     }
     @Synchronized fun accept(samples: DoubleArray, receivedAtMs: Long, sourceIssue: String? = null): TriggerEcgSample? {
-        if (sourceIssue != null) { sourceInvalidUntil = receivedAtMs + 60000; cachedRmssd = null }
-        samples.forEach { buffer.addLast(it) }
-        while (buffer.size > 200 * 60) buffer.removeFirst()
+        samples.forEach { buffer.addLast(it); invalidSource.addLast(sourceIssue != null || !it.isFinite()) }
+        while (buffer.size > 200 * 60) { buffer.removeFirst(); invalidSource.removeFirst() }
         sampleCount += samples.size
+        totalSamples += samples.size
         if (sampleCount < 200) return null
         sampleCount %= 200
         sequence++
@@ -30,56 +33,78 @@ class TriggerEcgAnalyzer {
             "等待 5 秒连续 ECG", "等待 60 秒 ECG 窗口")
         val data = buffer.toDoubleArray()
         val short = data.takeLast(200 * 5).toDoubleArray()
-        // Give the detector its one-second filter settling context outside the
-        // measurement window instead of discarding 20% of every five-second window.
-        val context = data.takeLast(200 * 6).toDoubleArray()
-        val offset = (context.size - short.size).coerceAtLeast(0)
-        val rr = TriggerRPeakDetector.detect(context).filter { it >= offset }
-            .zipWithNext { a, b -> (b - a) * 5.0 }
+        // Reuse up to ten seconds of observed beats so a brief noisy portion
+        // need not erase the rate. Still refresh every second; do not synthesize RR.
+        val context = data.takeLast(200 * 11).toDoubleArray()
+        val offset = (context.size - 200 * 10).coerceAtLeast(0)
+        val peaksShort = TriggerRPeakDetector.detect(context).filter { it >= offset }
+        val rr = peaksShort.zipWithNext { a, b -> (b - a) * 5.0 }
         val normal = rr.filter { it in 300.0..2000.0 }
         val finite = short.all { it.isFinite() }
         val span = if (finite) short.maxOrNull()!! - short.minOrNull()!! else Double.NaN
-        val median = normal.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
-        val consistent = normal.count { abs(it - median) <= median * 0.20 }
+        val median = middle(normal)
+        val consistent = normal.count { abs(it - median) <= median * 0.30 }
         val issue = when {
             sourceIssue != null -> sourceIssue
-            !finite || span !in 0.01..10.0 -> "ECG 幅值无效、过小或存在大幅扰动"
-            rr.size < 3 -> "5秒窗口仅检出 ${rr.size} 个RR，至少需要3个"
-            normal.size.toDouble() / rr.size < 0.90 -> "RR 间期异常过多"
+            // Baseline movement alone must not reject otherwise consistent beats.
+            !finite || span !in 0.005..50.0 -> "ECG 非有限值、近乎平线或极大幅扰动"
+            rr.size < 2 -> "近期窗口仅检出 ${rr.size} 个RR，至少需要2个"
+            normal.size.toDouble() / rr.size < 0.60 -> "有效RR不足60%"
             // Estimate only from a majority cluster of actually observed intervals.
             // One missed/extra beat should not invalidate all remaining good beats.
-            consistent < 3 || consistent.toDouble() / rr.size < 0.60 -> "可信RR不足：${consistent}/${rr.size}（需至少3个且占60%，偏离中位数不超过20%），暂停触发"
+            consistent < 2 || consistent.toDouble() / rr.size < 0.50 -> "可信RR不足：${consistent}/${rr.size}（至少2个且占50%，中位数±30%），暂停触发"
             else -> null
         }
-        if (issue != null) cachedRmssd = null
         rmssdCounter++
-        if (issue == null && receivedAtMs >= sourceInvalidUntil && buffer.size >= 200 * 60 && (cachedRmssd == null || rmssdCounter >= 5)) {
+        if (issue == null && buffer.size >= 200 * 60 && (cachedRmssd == null || rmssdCounter >= 5)) {
             rmssdCounter = 0
-            val longRR = TriggerRPeakDetector.detectLocally(data).zipWithNext { a, b -> (b - a) * 5.0 }
+            val peaks = TriggerRPeakDetector.detectLocally(data)
+            val longRR = peaks.zipWithNext { a, b -> (b - a) * 5.0 }
+            val badPrefix = IntArray(data.size + 1)
+            invalidSource.forEachIndexed { i, bad -> badPrefix[i + 1] = badPrefix[i] + if (bad) 1 else 0 }
             // Compare each interval with neighbouring observed intervals, not
             // one minute-wide median that labels a gradual HR change as artifact.
             val valid = longRR.mapIndexed { index, interval ->
                 val nearby = longRR.subList((index - 5).coerceAtLeast(0), (index + 6).coerceAtMost(longRR.size))
                     .filter { it in 300.0..2000.0 }.sorted()
                 val middle = nearby.getOrNull(nearby.size / 2) ?: 0.0
-                nearby.size >= 3 && interval in 300.0..2000.0 && abs(interval - middle) <= middle * 0.20
+                val cleanSource = badPrefix[peaks[index + 1] + 1] == badPrefix[peaks[index]]
+                // RMSSD is more sensitive to isolated timing errors than median HR.
+                cleanSource && nearby.size >= 3 && interval in 300.0..2000.0 && abs(interval - middle) <= middle * 0.20
             }
             val differences = longRR.zipWithNext().mapIndexedNotNull { i, pair ->
                 if (valid[i] && valid[i + 1]) (pair.second - pair.first) else null
             }
-            cachedRmssd = if (valid.isNotEmpty() && valid.count { it }.toDouble() / valid.size >= 0.90 &&
-                differences.isNotEmpty()) sqrt(differences.map { it * it }.average()) else null
+            val first = valid.indexOfFirst { it }
+            val last = valid.indexOfLast { it }
+            val covered = first >= 0 && (peaks[last + 1] - peaks[first]) >= 200 * 40
+            cachedRmssd = if (valid.isNotEmpty() && valid.count { it }.toDouble() / valid.size >= 0.70 &&
+                covered && differences.size >= 20) sqrt(differences.map { it * it }.average()) else null
         }
-        val trusted = normal.filter { abs(it - median) <= median * 0.20 }.sorted()
-        val measuredMedian = trusted.getOrNull(trusted.size / 2)
+        val trusted = normal.filter { abs(it - median) <= median * 0.30 }.sorted()
+        val measuredMedian = middle(trusted).takeIf { trusted.isNotEmpty() }
+        val rawHeartRate = measuredMedian?.let { 60000.0 / it }
+        val latestPeak = peaksShort.lastOrNull()
+        val latestBeat = latestPeak?.let { totalSamples - context.size + it }
+        // Do not repeatedly present a window's old beats as current input.
+        val beatFresh = latestPeak != null && (context.lastIndex - latestPeak) * 5.0 <=
+            ((measuredMedian ?: 1000.0) * 1.6 + 500).coerceIn(1500.0, 3500.0)
+        val tracked = heartRateEstimator.accept(if (issue == null && beatFresh) rawHeartRate else null, receivedAtMs, latestBeat)
+        val outputIssue = issue ?: if (!beatFresh) "等待新的心搏" else if (tracked.heartRate == null) tracked.status else null
         val rmssdStatus = when {
             data.size < 200 * 60 -> "等待 60 秒 ECG 窗口"
             issue != null -> "当前 ECG 质控未通过"
-            receivedAtMs < sourceInvalidUntil -> "60 秒窗口内存在原始采样停滞或无效值"
-            cachedRmssd == null -> "60 秒窗口内合格 RR 不足"
+            cachedRmssd == null -> "60秒内需70%合格RR、20对相邻RR且覆盖40秒"
             else -> null
         }
         return TriggerEcgSample(sequence, receivedAtMs,
-            if (issue == null && measuredMedian != null) 60000.0 / measuredMedian else null, cachedRmssd, issue, rmssdStatus)
+            tracked.heartRate, if (issue == null) cachedRmssd else null, outputIssue, rmssdStatus,
+            rawHeartRate, rr, tracked.status, latestBeat)
+    }
+
+    private fun middle(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted(); val index = sorted.size / 2
+        return if (sorted.size % 2 == 0) (sorted[index - 1] + sorted[index]) / 2 else sorted[index]
     }
 }

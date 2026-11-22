@@ -23,13 +23,18 @@ internal object TriggerRPeakDetector {
         if (data.size < RATE * 2 || data.any { !it.isFinite() }) return emptyList()
         val mean = data.average()
         val high = DoubleArray(data.size)
+        val highSecond = DoubleArray(data.size)
         val filtered = DoubleArray(data.size)
         val hp = 1.0 / (1.0 + 2.0 * PI * 5.0 / RATE)
         val lp = 1.0 - exp(-2.0 * PI * 20.0 / RATE)
         high[0] = 0.0
         for (i in 1 until data.size) {
             high[i] = hp * (high[i - 1] + (data[i] - mean) - (data[i - 1] - mean))
-            filtered[i] = lp * high[i] + (1 - lp) * filtered[i - 1]
+            // Strong slow drift can exceed the QRS amplitude even though the
+            // beats are usable. A second high-pass stage suppresses that drift
+            // before the energy threshold; it does not alter exported ECG.
+            highSecond[i] = hp * (highSecond[i - 1] + high[i] - high[i - 1])
+            filtered[i] = lp * highSecond[i] + (1 - lp) * filtered[i - 1]
         }
         val energy = DoubleArray(data.size)
         val integration = 16 // 80 ms, retains narrow QRS rather than a single noisy derivative.
@@ -76,6 +81,17 @@ internal object TriggerRPeakDetector {
         val dominant = max(positive, negative)
         val coherent = if (dominant >= 3 && dominant.toDouble() / accepted.size >= 0.60)
             accepted.filter { (filtered[it] >= 0) == (positive >= negative) }
+        else if (dominant >= 2) {
+            // In an even split, opposite-polarity secondary waves must not
+            // double the rate. Prefer the polarity with stronger typical QRS.
+            fun strength(positivePolarity: Boolean): Double {
+                val amplitudes = accepted.filter { (filtered[it] >= 0) == positivePolarity }
+                    .map { abs(filtered[it]) }.sorted()
+                return amplitudes.getOrNull(amplitudes.size / 2) ?: 0.0
+            }
+            val positivePolarity = strength(true) >= strength(false)
+            accepted.filter { (filtered[it] >= 0) == positivePolarity }
+        }
         else accepted
         return coherent.sorted()
     }

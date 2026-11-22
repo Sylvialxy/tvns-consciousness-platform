@@ -48,14 +48,19 @@ class HeartRateLoopSession(
     fun sample(value: TriggerEcgSample) {
         if (closed) return
         latestSample = value
+        val before = engine.phase
         val actions = if (manualOverride) emptyList() else engine.sample(value, now())
+        if (before != engine.phase) event("PHASE_CHANGE $before -> ${engine.phase}")
         event("ECG_FEATURE")
         dispatch(actions)
         changed()
     }
     fun tick() {
         if (closed) return
-        if (!manualOverride || engine.phase == HeartRateLoopPhase.STOPPING) dispatch(engine.tick(now()))
+        val before = engine.phase
+        val actions = engine.tick(now())
+        if (before != engine.phase) event("PHASE_CHANGE $before -> ${engine.phase}")
+        dispatch(actions)
         changed()
         finishIfTerminal()
     }
@@ -89,6 +94,9 @@ class HeartRateLoopSession(
                         event("BASE_A_REQUEST")
                         if (engine.phase !in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING)) return@launch
                         endpoint.baseConfirmed()
+                        if (closed || engine.phase !in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING)) return@launch
+                        val expired = engine.tick(now())
+                        if (expired.isNotEmpty()) { dispatch(expired); return@launch }
                         engine.baseConfirmed(now())
                         event("BASE_A_ACK")
                     } catch (error: Exception) {
@@ -105,8 +113,11 @@ class HeartRateLoopSession(
                         event("START_REQUEST")
                         if (engine.phase != HeartRateLoopPhase.STARTING) return@launch
                         endpoint.startConfirmed()
-                        event("START_ACK")
+                        if (closed || engine.phase != HeartRateLoopPhase.STARTING) return@launch
+                        val expired = engine.tick(now())
+                        if (expired.isNotEmpty()) { dispatch(expired); return@launch }
                         engine.started(now())
+                        event("START_ACK")
                     } catch (error: Exception) {
                         if (engine.phase == HeartRateLoopPhase.STARTING) fault("刺激启动失败：${error.message}")
                     }
@@ -114,6 +125,7 @@ class HeartRateLoopSession(
                 }
             } else {
                 endpoint.cancelPendingStart()
+                if (engine.endReason == "总运行时长到达") event("TOTAL_DURATION_REACHED")
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         event("STOP_REQUEST")

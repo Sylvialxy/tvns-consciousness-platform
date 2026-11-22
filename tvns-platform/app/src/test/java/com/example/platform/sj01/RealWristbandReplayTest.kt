@@ -55,6 +55,22 @@ class RealWristbandReplayTest {
             println("REAL_RMSSD valid=${rmssdPoints.size} status=${points.groupingBy { it.rmssdStatus ?: "OK" }.eachCount()}")
             println("REAL_HR_RANGE min=${valid.minOfOrNull { it.heartRate!! }} max=${valid.maxOfOrNull { it.heartRate!! }}")
             println("REAL_RMSSD_RANGE min=${rmssdPoints.minOrNull()} max=${rmssdPoints.maxOrNull()}")
+            val steps = points.zipWithNext().mapNotNull { (a,b) ->
+                if (a.heartRate != null && b.heartRate != null && b.receivedAtMs-a.receivedAtMs <= 1500)
+                    kotlin.math.abs(b.heartRate!! - a.heartRate!!) else null
+            }
+            println("HR_CONTINUITY consecutive_steps=${steps.size} max_step=${steps.maxOrNull()} steps_over_20=${steps.count { it > 20 }}")
+            System.getenv("ECG_REPLAY_FEATURES")?.let { output ->
+                File(output).bufferedWriter().use { writer ->
+                    writer.write("seconds_since_first_result,raw_hr_bpm,hr_bpm,quality,estimator_status,observed_rr_ms\n")
+                    points.forEach { point ->
+                        val row = listOf((point.receivedAtMs-points.first().receivedAtMs)/1000.0,
+                            point.rawHeartRate, point.heartRate, point.qualityIssue, point.heartRateStatus,
+                            point.observedRrMs.joinToString(";"))
+                        writer.write(row.joinToString(",") { "\""+(it?.toString() ?: "").replace("\"","\"\"")+"\"" }+"\n")
+                    }
+                }
+            }
             assertTrue(points.isNotEmpty())
             assertTrue(points.zipWithNext().all { it.second.sequence > it.first.sequence })
             return

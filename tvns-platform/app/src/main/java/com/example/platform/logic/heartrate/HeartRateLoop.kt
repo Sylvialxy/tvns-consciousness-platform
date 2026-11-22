@@ -10,13 +10,16 @@ data class HeartRateLoopConfig(
     val recoverySeconds: Int = 5,
     val continuousBase: Boolean = false,
     val windowVoting: Boolean = false,
-    val qualityGraceSeconds: Int = 0
+    val qualityGraceSeconds: Int = 0,
+    val totalSeconds: Int = 1800
 ) {
     init {
+        require(totalSeconds in 30..86400) { "总运行时长须为30秒～24小时" }
         require(qualityGraceSeconds in 0..30)
         require(baselineSeconds in 30..600) { "基线合格时长须为30～600秒" }
         require(riseBpm.isFinite() && riseBpm in 1.0..50.0) { "触发增量须为1～50 bpm" }
-        require(sustainSeconds in 1..30 && stimulationSeconds in 1..60) { "越阈次数须为1～30，B刺激时长须为1～60秒" }
+        require(sustainSeconds in 1..30) { "越阈次数须为1～30" }
+        require(stimulationSeconds in 1..totalSeconds) { "B刺激时长须大于0，且不超过总运行时长" }
         require(cooldownSeconds in 1..600 && recoverySeconds in 1..60) { "冷却时长须为1～600秒，恢复持续时长须为1～60秒" }
         require(recoveryBpm.isFinite() && recoveryBpm >= 0 && recoveryBpm < riseBpm) { "恢复增量必须小于触发增量；触发为5时，恢复可设为2，不能同为5" }
     }
@@ -28,13 +31,17 @@ data class TriggerEcgSample(
     val heartRate: Double?,
     val rmssd: Double?,
     val qualityIssue: String? = null,
-    val rmssdStatus: String? = null
+    val rmssdStatus: String? = null,
+    val rawHeartRate: Double? = heartRate,
+    val observedRrMs: List<Double> = emptyList(),
+    val heartRateStatus: String? = null,
+    val latestBeatSample: Long? = null
 )
 
 enum class HeartRateLoopPhase(val label: String) {
     IDLE("未启动"), MANUAL("硬件手动接管，自动策略暂停"), PREPARING("等待基础刺激 A 确认"), RETURNING("等待恢复基础刺激 A"), BASELINE("采集基线"), ARMED("等待心率升高"),
     STARTING("等待刺激启动确认"), STIMULATING("刺激中"),
-    STOPPING("等待停止确认"), COOLDOWN("冷却中"), RECOVERY("等待心率恢复"),
+    STOPPING("等待停止确认"), COOLDOWN("A 模式运行 · 再触发锁定"), RECOVERY("A 模式运行 · 等待心率恢复"),
     STOPPED("已停止"), ERROR("异常，请检查设备")
 }
 
@@ -52,6 +59,15 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         private set
     var triggerCount = 0
         private set
+    var successfulTriggers = 0
+        private set
+    var totalDeadlineMs = 0L
+        private set
+    var endReason = ""
+        private set
+    private var endedAtMs: Long? = null
+    fun remainingSeconds(nowMs: Long): Long = if (totalDeadlineMs == 0L) config.totalSeconds.toLong()
+        else ((totalDeadlineMs - (endedAtMs ?: nowMs)).coerceAtLeast(0) + 999) / 1000
     var detail = "等待开始"
         private set
     var deadlineMs = 0L
@@ -73,6 +89,8 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         check(phase in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED, HeartRateLoopPhase.ERROR))
         phase = if (config.continuousBase) HeartRateLoopPhase.PREPARING else HeartRateLoopPhase.BASELINE
         baseline = null; baselineProgressSeconds = 0; sustainedSeconds = 0; triggerCount = 0
+        successfulTriggers = 0; endReason = ""; endedAtMs = null
+        totalDeadlineMs = if (config.continuousBase) 0L else nowMs + config.totalSeconds * 1000L
         baselineValues.clear(); lastBaselineGoodAt = null; baselineValidMs = 0; aboveSince = null; recoveredSince = null
         votes.clear()
         qualityInvalidSince = null
@@ -84,6 +102,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
     fun baseConfirmed(nowMs: Long) {
         when (phase) {
             HeartRateLoopPhase.PREPARING -> {
+                totalDeadlineMs = nowMs + config.totalSeconds * 1000L
                 phase = HeartRateLoopPhase.BASELINE
                 sessionAt = nowMs; lastSampleAt = null; deadlineMs = 0
                 detail = "基础刺激 A 已确认，累计刺激期间的合格基线"
@@ -107,6 +126,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
     }
 
     fun sample(sample: TriggerEcgSample, nowMs: Long): List<HeartRateLoopAction> {
+        if (totalExpired(nowMs)) return stop(nowMs, "总运行时长到达")
         if (sample.sequence <= lastSequence) return emptyList()
         lastSequence = sample.sequence
         if (sample.receivedAtMs > nowMs || nowMs - sample.receivedAtMs > 1500) {
@@ -199,6 +219,8 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
             if (nowMs >= deadlineMs) { phase = HeartRateLoopPhase.ERROR; detail = "未确认停止，设备状态未知，请检查设备" }
             return emptyList()
         }
+        if (totalExpired(nowMs)) return stop(nowMs, "总运行时长到达")
+        if (phase == HeartRateLoopPhase.MANUAL) return emptyList()
         if (phase in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING)) {
             return if (nowMs >= deadlineMs) fault("基础刺激 A 确认超时", nowMs) else emptyList()
         }
@@ -226,21 +248,27 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
 
     fun started(nowMs: Long) {
         if (phase != HeartRateLoopPhase.STARTING) return
+        successfulTriggers++
         phase = HeartRateLoopPhase.STIMULATING
         deadlineMs = nowMs + config.stimulationSeconds * 1000L
         detail = "设备已确认启动，计时 ${config.stimulationSeconds} 秒"
     }
     fun stopped(nowMs: Long) {
         if (phase != HeartRateLoopPhase.STOPPING) return
+        if (stoppingSession || failure != null) endedAtMs = nowMs
         phase = when { failure != null -> HeartRateLoopPhase.ERROR
             stoppingSession -> HeartRateLoopPhase.STOPPED
             else -> HeartRateLoopPhase.COOLDOWN }
         deadlineMs = if (phase == HeartRateLoopPhase.COOLDOWN) nowMs + config.cooldownSeconds * 1000L else 0
-        detail = failure?.let { "$it，设备已确认停止" } ?: if (stoppingSession) "设备已确认停止" else "设备已停止，进入冷却"
+        detail = failure?.let { "$it，设备已确认停止" } ?: if (stoppingSession) "$endReason，设备已确认停止" else "设备已停止，进入冷却"
     }
-    fun stop(nowMs: Long): List<HeartRateLoopAction> {
+    private fun totalExpired(nowMs: Long) = totalDeadlineMs > 0 && nowMs >= totalDeadlineMs &&
+        phase !in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED, HeartRateLoopPhase.ERROR, HeartRateLoopPhase.STOPPING)
+
+    fun stop(nowMs: Long, reason: String = "手动结束"): List<HeartRateLoopAction> {
         if (phase in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED)) return emptyList()
         stoppingSession = true
+        endReason = reason
         if (phase == HeartRateLoopPhase.STOPPING) return emptyList()
         phase = HeartRateLoopPhase.STOPPING; deadlineMs = nowMs + 15000
         detail = "等待设备停止确认"

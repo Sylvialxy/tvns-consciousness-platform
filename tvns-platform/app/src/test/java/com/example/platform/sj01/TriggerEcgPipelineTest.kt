@@ -12,6 +12,40 @@ import kotlin.math.sin
 import kotlin.math.PI
 
 class TriggerEcgPipelineTest {
+    @Test fun consistentBeatsRemainUsableDespiteLargeSlowBaselineMovement() {
+        val analyzer = TriggerEcgAnalyzer()
+        val values = signal(25,72.0).mapIndexed { i, v -> v + 12.0 * sin(2 * PI * 0.25 * i / 200) }
+        val results = values.chunked(200).mapIndexedNotNull { i, chunk ->
+            analyzer.accept(chunk.toDoubleArray(),(i+1)*1000L)
+        }
+        assertTrue(results.takeLast(10).count { it.heartRate != null && it.heartRate!! in 68.0..76.0 } >= 8)
+    }
+
+    @Test fun twoMeasuredIntervalsCanSupportSlowHeartRateWithoutInventedBeats() {
+        val analyzer = TriggerEcgAnalyzer()
+        val results = signal(25,36.0).asList().chunked(200).mapIndexedNotNull { i, chunk ->
+            analyzer.accept(chunk.toDoubleArray(),(i+1)*1000L)
+        }
+        assertTrue(results.takeLast(10).count { it.heartRate != null && it.heartRate!! in 34.0..38.0 } >= 7)
+    }
+    @Test fun localSourceIssueDoesNotSuppressRmssdForAnEntireMinute() {
+        val analyzer = TriggerEcgAnalyzer()
+        val results = signal(85, 72.0).asList().chunked(200).mapIndexedNotNull { i, chunk ->
+            analyzer.accept(chunk.toDoubleArray(), (i + 1) * 1000L,
+                if(i in 64..65) "原始采样异常" else null)
+        }
+        assertTrue(results.filter { it.receivedAtMs in 60000L..64000L }.any { it.rmssd != null })
+        assertTrue(results.filter { it.receivedAtMs in 65000L..66000L }.all { it.heartRate == null && it.rmssd == null })
+        assertTrue("Short local issue must not impose a whole-minute blackout",results.takeLast(10).all { it.rmssd != null })
+    }
+
+    @Test fun prolongedSourceFailureCannotPassRelaxedRmssdCoverage() {
+        val analyzer = TriggerEcgAnalyzer()
+        val results = signal(90,72.0).asList().chunked(200).mapIndexedNotNull { i, chunk ->
+            analyzer.accept(chunk.toDoubleArray(), (i+1)*1000L, if(i in 45..74) "输入异常" else null)
+        }
+        assertTrue(results.takeLast(10).all { it.heartRate != null && it.rmssd == null })
+    }
     @Test fun invertedLeadStillMeasuresObservedHeartRate() {
         val analyzer = TriggerEcgAnalyzer()
         val results = signal(20, 72.0).map { -it }.chunked(200).mapIndexedNotNull { i, values ->
