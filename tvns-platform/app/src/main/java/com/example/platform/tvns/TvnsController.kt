@@ -307,6 +307,18 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     }
     fun cancelLoopStart(lease: LoopLease) { if (loopOwner === lease.token) generation++ }
     /** Firmware requires stopping before selecting a different saved mode. */
+    suspend fun applyStrategyConfirmed(lease: LoopLease, param: StimParam) {
+        val expected=generation
+        mutex.withLock {
+            check(loopOwner===lease.token && bluetoothClient.isReady) { "策略连接已失效" }
+            require(param.currentIntensity in 0..maximumLevel)
+            stopLocked()
+            check(expected==generation) { "策略已取消" }
+            save(param,lease.modeId)
+            check(expected==generation) { "策略已取消" }
+        }
+        switchLoopModeConfirmed(lease,lease.modeId,param.currentIntensity)
+    }
     suspend fun switchLoopModeConfirmed(lease: LoopLease, modeId: Int, level: Int,
         beforeSwitch: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, latestLevel: () -> Int = { level }) {
         val expected = generation

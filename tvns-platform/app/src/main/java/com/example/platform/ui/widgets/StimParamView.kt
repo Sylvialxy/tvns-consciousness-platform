@@ -19,6 +19,7 @@ class StimParamView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
+    private var loadedBurstCount=5
     // 控件引用
     private val tvTitle: TextView
     private val etFreq: TextInputEditText
@@ -45,6 +46,7 @@ class StimParamView @JvmOverloads constructor(
 
         // 3. 初始化交互逻辑
         setupInteractions()
+        setParams(StimParam())
 
         // 4. 处理 XML 自定义属性
         attrs?.let {
@@ -110,7 +112,7 @@ class StimParamView @JvmOverloads constructor(
             val burstFreqStr = etBurstFreq.text.toString()
             if (burstFreqStr.isEmpty()) return null
             // 新版 StimParam 中 burstFreq 是 Float 类型 (例如 0.5Hz)
-            burstFreq = (burstFreqStr.toFloatOrNull() ?: return null).toInt()
+            burstFreq = burstFreqStr.toIntOrNull() ?: return null
         }
 
         // 4. 构建对象
@@ -119,6 +121,7 @@ class StimParamView @JvmOverloads constructor(
             pulseWidth = width,
             mode = if (isBurstSelected) StimMode.BURST else StimMode.TONIC,
             burstFreq = burstFreq,
+            burstCount = loadedBurstCount,
             blockOnTime = blockOn,   // UI 的 OnTime 映射为宏观 BlockOn
             blockOffTime = blockOff, // UI 的 OffTime 映射为宏观 BlockOff
             // 以下参数 UI 未提供输入，使用默认值或由外部逻辑后续设置
@@ -131,6 +134,7 @@ class StimParamView @JvmOverloads constructor(
      * 回填数据 (用于加载默认配置或历史配置)
      */
     fun setParams(params: StimParam) {
+        loadedBurstCount=if(params.mode==StimMode.BURST) params.burstCount else 5
         etFreq.setText(params.freq.toString())
         etWidth.setText(params.pulseWidth.toString())
         etOnTime.setText(params.blockOnTime.toString())

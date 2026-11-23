@@ -12,5 +12,6 @@ data class EcgMetricsState(
     // 策略反馈专用值 (根据策略不同，可能是 2min RMSSD 或 5min RMSSD)
     val strategyFeedbackValue: Double = 0.0,
     // 数据是否有效 (例如在洗脱期内为 false)
-    val isValidForFeedback: Boolean = true
+    val isValidForFeedback: Boolean = true,
+    val calculatedAtMs: Long = 0L
 )

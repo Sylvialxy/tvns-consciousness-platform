@@ -95,7 +95,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="固定单参数" />
+                        android:text="固定参数" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_loop"
@@ -109,14 +109,14 @@
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="状态阈值" />
+                        android:text="RMSSD阈值" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_trend"
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="趋势跟踪" />
+                        android:text="RMSSD趋势" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_bayes"

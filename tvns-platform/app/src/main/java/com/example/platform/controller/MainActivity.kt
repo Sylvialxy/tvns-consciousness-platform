@@ -242,10 +242,11 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     fun ensureExperimentCollection(): Boolean {
-        if (deviceViewModel.device1Connected.value != true) {
-            Toast.makeText(this, "请先连接腕表并等待采集就绪", Toast.LENGTH_LONG).show()
+        if (!wristbandClient.isReadyForCollection()) {
+            Toast.makeText(this, if(wristbandClient.hasConnection()) "腕表正在连接或配置服务，请等待就绪" else "腕表尚未连接，请在设备管理中连接采集腕表", Toast.LENGTH_LONG).show()
             return false
         }
+        deviceViewModel.setDevice1Connected(true)
         if (!wristbandClient.isCollecting()) ctrlECGCollect(true)
         return wristbandClient.isCollecting()
     }
@@ -260,6 +261,9 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     // --- 采集与传输控制 ---
 
+    fun isWristbandReady():Boolean = wristbandClient.isReadyForCollection()
+    @Volatile var lastWristbandFrameAtMs=0L
+        private set
     fun isWristbandCollecting(): Boolean = wristbandClient.isCollecting()
 
     fun disconnectWristband() {
@@ -443,6 +447,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandReady(device: BluetoothDevice) {
+        deviceViewModel.setDevice1Connected(true)
         deviceViewModel.setDevice1Name(device.name ?: device.address)
         deviceViewModel.setWristbandStatus("腕带已就绪：${device.name ?: device.address}")
     }
@@ -465,6 +470,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onWristbandEcgFrame(frame: WristbandEcgFrame, receivedTimeMs: Long) {
+        lastWristbandFrameAtMs=android.os.SystemClock.elapsedRealtime()
         val previous = triggerLastWristbandSequence
         val continuous = previous == null || frame.sequence == (previous + 1) % 256
         triggerLastWristbandSequence = frame.sequence

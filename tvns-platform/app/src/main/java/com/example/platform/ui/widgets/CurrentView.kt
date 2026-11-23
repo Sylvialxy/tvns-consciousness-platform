@@ -80,7 +80,7 @@ class CurrentView @JvmOverloads constructor(
         minValue = 0f
         maxValue = 25f
         stepSize = 1f
-        tvTitle.text = "SJ01 刺激档位"
+        tvTitle.text = "刺激档位（设备回读）"
         configureSlider(0f)
         updateRangeHint()
         setupListeners()

@@ -13,6 +13,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.fragment.app.activityViewModels
 import com.example.platform.R
 import com.example.platform.logic.strategy.InterventionConfig
@@ -66,10 +68,94 @@ class PresetFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         initViews(view)
+        view.findViewById<View>(R.id.chip_loop).visibility=View.GONE
+        view.findViewById<View>(R.id.chip_bayes).visibility=View.GONE
         setupListeners()
 
         // 默认选中第一个策略 (固定单参数)
         updateUIForStrategy(R.id.chip_fixed)
+        setupDeviceDefaults(view)
+    }
+
+    private fun setupDeviceDefaults(root:View) {
+        val main=requireActivity() as com.example.platform.controller.MainActivity
+        val content=(root.findViewById<androidx.core.widget.NestedScrollView>(R.id.scroll_content))
+        val holder=content.getChildAt(0) as LinearLayout
+        val box=LinearLayout(requireContext()).apply { orientation=LinearLayout.VERTICAL }
+        val status=TextView(requireContext()).apply { text="正在读取设备参数（不会启动刺激）";textSize=12f;setPadding(8,8,8,8) }
+        box.addView(status)
+        fun row()=LinearLayout(requireContext()).also { box.addView(it) }
+        val controls=row()
+        fun button(parent:LinearLayout,title:String)=MaterialButton(requireContext()).apply {
+            text=title;isAllCaps=false;textSize=12f
+            val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf())
+            setTextColor(android.content.res.ColorStateList(states,intArrayOf(
+                android.graphics.Color.parseColor("#64748B"),android.graphics.Color.parseColor("#1D4ED8"))))
+            backgroundTintList=android.content.res.ColorStateList(states,intArrayOf(
+                android.graphics.Color.parseColor("#E2E8F0"),android.graphics.Color.parseColor("#DBEAFE")))
+            strokeColor=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#BFDBFE"))
+            strokeWidth=(resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            cornerRadius=(10*resources.displayMetrics.density).toInt()
+            if(android.os.Build.VERSION.SDK_INT>=29)isForceDarkAllowed=false
+            parent.addView(this,LinearLayout.LayoutParams(0,-2,1f).apply {
+                marginStart=(3*resources.displayMetrics.density).toInt()
+                marginEnd=marginStart
+            })
+        }
+        val reload=button(controls,"重新读取设备")
+        val restore=button(controls,"恢复默认")
+        val choices=row()
+        val primary=button(choices,"固定 / 增强：待读取")
+        val secondary=button(choices,"维持：待读取")
+        holder.addView(box,0)
+        var modes=emptyList<com.example.platform.sj01.Sj01Mode>()
+        var defaults:Pair<StimParam,StimParam>?=null
+        fun apply(a:StimParam,b:StimParam) {
+            paramViewSingle.setParams(a);paramViewEnhanced.setParams(a);paramViewMaintenance.setParams(b)
+        }
+        fun fill(mode:com.example.platform.sj01.Sj01Mode,first:Boolean) {
+            try {
+                val param=com.example.platform.sj01.StrategyModeDefaults.fromMode(mode)
+                if(first) { paramViewSingle.setParams(param);paramViewEnhanced.setParams(param);primary.text="固定 / 增强：模式 ${mode.id}" }
+                else { paramViewMaintenance.setParams(param);secondary.text="维持：模式 ${mode.id}" }
+                status.text="已回填模式 ${mode.id} 的可编辑参数 · 初始0档 · 确认仅保存表单配置"
+            } catch(e:Exception) { Toast.makeText(context,e.message,Toast.LENGTH_LONG).show() }
+        }
+        fun choose(first:Boolean) {
+            if(modes.isEmpty()) { Toast.makeText(context,"请先连接并读取设备",Toast.LENGTH_SHORT).show();return }
+            android.app.AlertDialog.Builder(requireContext()).setTitle(if(first)"固定 / 增强型参数来源" else "维持型参数来源")
+                .setItems(modes.map { it.label }.toTypedArray()) { _,i -> fill(modes[i],first) }.show()
+        }
+        primary.setOnClickListener { choose(true) };secondary.setOnClickListener { choose(false) }
+        restore.setOnClickListener {
+            val pair=defaults
+            if(pair!=null) { apply(pair.first,pair.second);primary.text="固定 / 增强：设备默认";secondary.text="维持：设备默认" }
+            else apply(StimParam(),StimParam())
+            status.text=if(pair==null)"已恢复项目默认：25 Hz / 200 μs / Tonic / 开30秒关30秒；未读取设备" else "已恢复本次读取的设备默认参数 · 初始0档"
+        }
+        fun read() {
+            if(viewModel.interventionManager.running.value) { status.text="请先结束当前干预再读取配置";return }
+            reload.isEnabled=false;restore.isEnabled=false;primary.isEnabled=false;secondary.isEnabled=false;btnConfirm.isEnabled=false
+            listOf(paramViewSingle,paramViewEnhanced,paramViewMaintenance).forEach { it.setEditable(false) }
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val (state,list)=main.tvnsController.readLoopSetup()
+                    val a=list.firstOrNull { it.id==state.modeId } ?: error("未找到当前设备模式")
+                    val b=list.firstOrNull { it.id!=a.id } ?: a
+                    val aParam=com.example.platform.sj01.StrategyModeDefaults.fromMode(a)
+                    val bParam=com.example.platform.sj01.StrategyModeDefaults.fromMode(b)
+                    modes=list;defaults=aParam to bParam
+                    apply(aParam,bParam);primary.text="固定 / 增强：模式 ${a.id}";secondary.text="维持：模式 ${b.id}"
+                    status.text="已读取：固定/增强取模式 ${a.id}，维持取模式 ${b.id}；可更换来源或手动修改。初始0档。"
+                } catch(e:Exception) { status.text="读取未完成：${e.message}。保留现有表单，可连接设备后重读。" }
+                finally {
+                    reload.isEnabled=true;restore.isEnabled=true;primary.isEnabled=true;secondary.isEnabled=true;btnConfirm.isEnabled=true
+                    listOf(paramViewSingle,paramViewEnhanced,paramViewMaintenance).forEach { it.setEditable(true) }
+                }
+            }
+        }
+        reload.setOnClickListener { read() }
+        read()
     }
 
     private fun initViews(view: View) {
@@ -108,7 +194,7 @@ class PresetFragment : Fragment() {
         // 2. 监听保存/连接按钮
         btnConfirm.setOnClickListener{
             handleSaveConfig()
-            popFragment()
+
         }
 
         // 点击生成按钮 -> 动态添加 View
@@ -309,12 +395,22 @@ class PresetFragment : Fragment() {
 
         // 如果 config 生成成功，交给 Manager 处理
         if (config != null) {
+            val minutes=view?.findViewById<EditText>(R.id.et_total_duration)?.text.toString().toIntOrNull()
+            if(minutes==null || minutes !in 1..99) { Toast.makeText(context,"总时长须为1～99分钟",Toast.LENGTH_SHORT).show();return }
+            when(config) {
+                is InterventionConfig.Fixed -> config.param.durationMinutes=minutes
+                is InterventionConfig.Threshold -> { config.enhancedParam.durationMinutes=minutes;config.maintenanceParam.durationMinutes=minutes }
+                is InterventionConfig.Trend -> { config.enhancedParam.durationMinutes=minutes;config.maintenanceParam.durationMinutes=minutes }
+                else -> return
+            }
+            if(viewModel.interventionManager.running.value) { Toast.makeText(context,"请先停止当前干预",Toast.LENGTH_SHORT).show();return }
+
             // 假设 MainActivity 中有 interventionManager 实例
             // 或者通过 ViewModel:
             viewModel.interventionManager.applyConfig(config)
             Toast.makeText(context, "策略已保存，请在干预页点击开始", Toast.LENGTH_SHORT).show()
             // 可选：自动跳转或关闭 Fragment
-            // dismiss()
+            popFragment()
         }
     }
 }

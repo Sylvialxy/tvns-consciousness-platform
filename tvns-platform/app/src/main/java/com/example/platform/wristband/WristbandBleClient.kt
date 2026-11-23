@@ -50,6 +50,7 @@ class WristbandBleClient(
     private var checksumErrors = 0L
     private var lostEcgFrames = 0L
     private var lastEcgSequence: Int? = null
+    @Volatile private var notificationReady = false
     @Volatile private var collectionActive = false
     @Volatile private var serviceDiscoveryStarted = false
     private var serviceDiscoveryAttempts = 0
@@ -62,6 +63,7 @@ class WristbandBleClient(
     private var rateAt = 0L
     private var rateFrames = 0L
     @Synchronized private fun resetControls() {
+        notificationReady=false
         handler.removeCallbacks(controlTimeout)
         pendingControl = null; controls.clear(); replyParser.reset(); collectionActive = false
     }
@@ -69,6 +71,8 @@ class WristbandBleClient(
 
     fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
     fun isCollecting(): Boolean = collectionActive
+    fun isReadyForCollection(): Boolean = notificationReady && gatt!=null && writeCharacteristic!=null
+    fun hasConnection(): Boolean = gatt!=null
 
     fun searchDevice() {
         if (!isBluetoothEnabled()) {
@@ -227,6 +231,7 @@ class WristbandBleClient(
             if (gatt !== this@WristbandBleClient.gatt) return
             if (descriptor.uuid != WristbandProtocol.CCCD_UUID) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
+                notificationReady=true
                 callback.onWristbandStateChanged("腕带已就绪", true)
                 connectedDevice?.let(callback::onWristbandReady)
                 // Optional clock sync is not inserted into the sampling startup transaction.

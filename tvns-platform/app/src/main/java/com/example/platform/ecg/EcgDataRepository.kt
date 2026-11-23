@@ -54,6 +54,8 @@ class EcgDataRepository private constructor() {
     private val MAX_BUFFER_SIZE = 200 * 60 * 5 + 2000
     private val rawDataBuffer = ArrayDeque<Int>(MAX_BUFFER_SIZE)
 
+    val bufferedWindowSeconds:Int get()=synchronized(rawDataBuffer) { (rawDataBuffer.size/SAMPLE_RATE).coerceAtMost(300) }
+
     // 基线模式专用缓存 (用于存储整个基线期的 RMSSD 序列或其他特征)
     private val baselineRmssdList = ArrayList<Double>()
 
@@ -263,7 +265,7 @@ class EcgDataRepository private constructor() {
         if (rmssd > 0) {
             baselineRmssdList.add(rmssd)
             // 发送给 UI 实时看
-            _metricsFlow.emit(EcgMetricsState(rmssd = rmssd))
+            _metricsFlow.emit(EcgMetricsState(rmssd = rmssd, calculatedAtMs = android.os.SystemClock.elapsedRealtime()))
         }
     }
 
@@ -336,6 +338,7 @@ class EcgDataRepository private constructor() {
             hf = hf,
             lfHfRatio = ratio,
             strategyFeedbackValue = feedbackValue,
+            calculatedAtMs = android.os.SystemClock.elapsedRealtime(),
             isValidForFeedback = isValid
         ))
     }
@@ -412,14 +415,16 @@ class EcgDataRepository private constructor() {
         // BLE 回调按包到达顺序执行；滤波与重采样在此同步完成，避免多个协程改变包顺序。
         val algorithmInputMv = wristbandAlgorithmNotch.process(samplesMv)
         val resampledMv = wristbandResampler.process(algorithmInputMv)
+        val integrityIssue=wristIntegrity.accept(samplesMv)
+        // Reuse the real-time HR estimator for acquisition feedback in every page.
+        // RMSSD strategy decisions below still use their original five-minute pipeline.
+        val liveResult=triggerAnalyzer.accept(resampledMv,android.os.SystemClock.elapsedRealtime(),integrityIssue)
+        if(liveResult!=null)_triggerFlow.value=liveResult
         if (currentMode == AppMode.HEART_RATE_TRIGGER) {
-            val result = triggerAnalyzer.accept(resampledMv, android.os.SystemClock.elapsedRealtime(),
-                wristIntegrity.accept(samplesMv))
-            if (result != null) _triggerFlow.value = result
             scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
             return
         }
-        if (wristIntegrity.accept(samplesMv) != null) {
+        if (integrityIssue != null) {
             clearData()
             scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
             return
