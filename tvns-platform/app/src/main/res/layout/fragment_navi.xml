@@ -35,14 +35,14 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="实验流程"
+                    android:text="使用流程"
                     android:textColor="#64748B"
                     android:textSize="12sp" />
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="连接设备  ›  配置参数  ›  开始闭环"
+                    android:text="连接设备  ›  选择功能  ›  配置并开始"
                     android:id="@+id/home_guide_steps"
                     android:textColor="#1D4ED8"
                     android:textSize="14sp"
@@ -70,7 +70,7 @@
                 <ImageView
                     android:layout_width="42dp"
                     android:layout_height="42dp"
-                    android:contentDescription="心率反馈闭环"
+                    android:contentDescription="心率触发刺激"
                     android:src="@drawable/intervenue_icon" />
                 <LinearLayout
                     android:layout_width="0dp"
@@ -81,7 +81,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="心率反馈闭环"
+                        android:text="心率触发刺激"
                         android:textColor="@color/white"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -89,7 +89,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="心率越阈触发 A / B 参数更新"
+                        android:text="心率持续达阈值切换 B 参数，到时恢复 A"
                         android:textColor="#EDE9FE"
                         android:textSize="13sp" />
                 </LinearLayout>
@@ -101,7 +101,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
             android:layout_marginBottom="10dp"
-            android:text="实验准备"
+            android:text="其他干预与训练"
             android:textColor="#334155"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -131,13 +131,13 @@
                     <ImageView
                         android:layout_width="40dp"
                         android:layout_height="40dp"
-                        android:contentDescription="其他实验策略"
+                        android:contentDescription="干预策略设置"
                         android:src="@drawable/setting_icon" />
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="其他实验策略"
+                        android:text="干预策略设置"
                         android:textColor="@color/white"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -145,26 +145,17 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="用于其他干预实验；闭环参数请在闭环页设置"
+                        android:text="配置固定参数、RMSSD 阈值或趋势策略"
                         android:textColor="#E8F5E9"
                         android:textSize="12sp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:layout_marginBottom="10dp"
-            android:text="干预与实验"
-            android:textColor="#334155"
-            android:textSize="16sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
+<LinearLayout
             android:layout_width="match_parent"
             android:layout_height="145dp"
+            android:layout_marginTop="14dp"
             android:orientation="horizontal">
 <com.google.android.material.card.MaterialCardView
                 android:id="@+id/session_card"
@@ -187,13 +178,13 @@
                     <ImageView
                         android:layout_width="36dp"
                         android:layout_height="36dp"
-                        android:contentDescription="tVNS 干预"
+                        android:contentDescription="策略干预"
                         android:src="@drawable/intervenue_icon" />
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="tVNS 干预"
+                        android:text="策略干预"
                         android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
@@ -201,7 +192,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="按已配置策略运行"
+                        android:text="支持固定参数与 RMSSD 反馈，按已配置策略运行"
                         android:textColor="#EDE9FE"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -210,6 +201,80 @@
 
 
 
+
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rmssd_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            app:cardBackgroundColor="@color/white"
+            app:cardCornerRadius="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="RMSSD 分段实验"
+                    android:textColor="#334155"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="按实验阶段采集并比较指标"
+                    android:textColor="#64748B"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+<com.google.android.material.card.MaterialCardView
+            android:id="@+id/feedback_card"
+            android:layout_width="match_parent"
+            android:layout_height="82dp"
+            android:layout_marginTop="14dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            app:cardBackgroundColor="@color/chart_color_4"
+            app:cardCornerRadius="14dp"
+            app:cardElevation="2dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="呼吸反馈训练"
+                    android:textColor="@color/white"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="结合呼吸引导与心率变异性反馈进行训练"
+                    android:textColor="#ECFEFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:text="数据记录"
+            android:textColor="#334155"
+            android:textSize="16sp"
+            android:textStyle="bold" />
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/records_card"
             android:layout_width="match_parent"
@@ -232,7 +297,7 @@
                 <ImageView
                     android:layout_width="36dp"
                     android:layout_height="36dp"
-                    android:contentDescription="治疗记录"
+                    android:contentDescription="采集记录"
                     android:src="@drawable/ecg_wave"
                     app:tint="#475569" />
                 <LinearLayout
@@ -244,7 +309,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="治疗记录"
+                        android:text="采集记录"
                         android:textColor="#1E293B"
                         android:textSize="17sp"
                         android:textStyle="bold" />
@@ -252,71 +317,10 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="查看、导出或删除历史采集数据"
+                        android:text="查看、导出和管理历史采集数据"
                         android:textColor="#64748B"
                         android:textSize="12sp" />
                 </LinearLayout>
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/rmssd_card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:foreground="?attr/selectableItemBackground"
-            app:cardBackgroundColor="@color/white"
-            app:cardCornerRadius="14dp">
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:padding="20dp"
-                android:text="RMSSD 分段实验 · 次级入口"
-                android:textColor="#334155"
-                android:textSize="16sp" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:layout_marginBottom="10dp"
-            android:text="辅助功能"
-            android:textColor="#334155"
-            android:textSize="16sp"
-            android:textStyle="bold" />
-
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/feedback_card"
-            android:layout_width="match_parent"
-            android:layout_height="82dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:foreground="?attr/selectableItemBackground"
-            app:cardBackgroundColor="@color/chart_color_4"
-            app:cardCornerRadius="14dp"
-            app:cardElevation="2dp">
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:orientation="vertical">
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="HRV 反馈训练"
-                    android:textColor="@color/white"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:text="呼吸与心率变异性反馈"
-                    android:textColor="#ECFEFF"
-                    android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
