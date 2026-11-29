@@ -58,6 +58,7 @@ public class BluetoothClient {
     private boolean notificationsSubscribed;
     private int mtu = 23;
     private int pendingCommand = -1;
+    private int pendingResponseCommand = -1;
     private int pendingLength = -1;
     private java.util.concurrent.CompletableFuture<byte[]> pending;
     private final Runnable responseTimeout = () -> failConnection("SJ01 响应超时，请重连读取设备状态");
@@ -68,6 +69,9 @@ public class BluetoothClient {
     public int getMtu() { return mtu; }
 
     public java.util.concurrent.CompletableFuture<byte[]> request(int command, byte[] data, int expectedLength) {
+        return requestResponse(command, data, command, expectedLength);
+    }
+    public java.util.concurrent.CompletableFuture<byte[]> requestResponse(int command, byte[] data, int responseCommand, int expectedLength) {
         java.util.concurrent.CompletableFuture<byte[]> result = new java.util.concurrent.CompletableFuture<>();
         mainHandler.post(() -> {
             if (!ready) {
@@ -82,7 +86,7 @@ public class BluetoothClient {
                 result.completeExceptionally(new IllegalStateException("MTU 不足：" + mtu));
                 return;
             }
-            pending = result; pendingCommand = command; pendingLength = expectedLength;
+            pending = result; pendingCommand = command; pendingResponseCommand = responseCommand; pendingLength = expectedLength;
             mainHandler.postDelayed(responseTimeout, 5000);
             queueFrame(command, data);
         });
@@ -129,7 +133,12 @@ public class BluetoothClient {
                 ready = true; mainHandler.removeCallbacks(connectionTimeout);
                 if (listener != null) listener.onConnected(true);
             }
-            if (pending != null && command == pendingCommand &&
+            if (pending != null && pendingCommand == 0x0F && command == 0x0F && length == 1) {
+                java.util.concurrent.CompletableFuture<byte[]> result = pending;
+                pending = null; pendingCommand = -1;
+                mainHandler.removeCallbacks(responseTimeout);
+                result.completeExceptionally(new IllegalStateException("设备校时被拒绝，结果码 " + (data[0] & 255)));
+            } else if (pending != null && command == pendingResponseCommand &&
                     (pendingLength < 0 || length == pendingLength)) {
                 java.util.concurrent.CompletableFuture<byte[]> result = pending;
                 pending = null; pendingCommand = -1;

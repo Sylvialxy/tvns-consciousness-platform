@@ -15,11 +15,6 @@ import com.example.platform.ui.widgets.IntensityStepperView
 
 import com.example.platform.ui.widgets.LfhProgressView
 import com.example.platform.viewmodel.MainViewModel
-import com.github.mikephil.charting.charts.LineChart
-import com.github.mikephil.charting.data.Entry
-import com.github.mikephil.charting.data.LineData
-import com.github.mikephil.charting.data.LineDataSet
-import com.github.mikephil.charting.interfaces.datasets.ILineDataSet
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.launch
 
@@ -33,7 +28,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
 
     // 视图控件
     private lateinit var liveEcg:com.example.platform.ui.widgets.EcgView
-    private lateinit var lineChart: LineChart
     private lateinit var ratioText: TextView
     private lateinit var lfhProgressView: LfhProgressView
     private lateinit var btnReturn: MaterialButton
@@ -42,9 +36,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
     private lateinit var currentView: IntensityStepperView
 
     // 图表数据
-    private lateinit var lineData: LineData
-    private lateinit var dataSet: LineDataSet
-    private var chartStartedAtMs = 0L
     private lateinit var strategyStatus:TextView
     private lateinit var strategyRecords:TextView
     private val exportRecord=registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -60,12 +51,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         initView(view)
         liveEcg=view.findViewById(R.id.live_ecg_preview)
         liveEcg.setSampleRate(250)
-        view.post {
-            if(this@TVNSFragment.view===view) {
-                val chart=view.findViewById<View>(R.id.rmssd_chart_panel)
-                chart.layoutParams=chart.layoutParams.apply { height=(view.height*0.32f).toInt().coerceAtMost((260*resources.displayMetrics.density).toInt()) }
-            }
-        }
         val details=(view.findViewById<android.view.ViewGroup>(R.id.rmssd_card).getChildAt(0) as android.widget.LinearLayout)
         strategyStatus=TextView(requireContext()).apply { textSize=14f;setTextColor(Color.rgb(29,78,216));setPadding(0,10,0,10) }
         strategyRecords=TextView(requireContext()).apply { textSize=12f;visibility=View.GONE;setTextColor(Color.rgb(71,85,105)) }
@@ -99,8 +84,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             view.findViewById<View>(R.id.extra_metrics).visibility=recordScroll.visibility
             recordButton.text=if(expanded)"记录与指标 ▾" else "记录与指标 ▸"
         }
-        displayedThreshold=null
-        initChart()
         initEvent()
         view.findViewById<View>(R.id.btn_sj01_config).setOnClickListener {
             mainActivity.showDeviceFragment()
@@ -162,7 +145,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // 假设 viewModel.tvnsData 是一个 StateFlow
                 viewModel.tvnsData.collect { (rmssd, lf, hf) ->
-                    addEntry(rmssd.toFloat())
                     updateLFHFRatio(lf.toFloat(),hf.toFloat())
                 }
             }
@@ -170,7 +152,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
     }
 
     private fun initView(view: View) {
-        lineChart = view.findViewById(R.id.line_chart)
         ratioText = view.findViewById(R.id.ratio_text)
         lfhProgressView = view.findViewById(R.id.lfh_progress_view)
         currentView = view.findViewById(R.id.current_view)
@@ -237,21 +218,22 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         root.findViewById<TextView>(R.id.live_ecg_status).text="心率 ${hr?.let { "%.1f".format(it) } ?: "—"} bpm · $reception"+
             if(hr==null && age!=null && age<=3000) " · 心率计算中" else ""
         val buffered=viewModel.repository.bufferedWindowSeconds
-        root.findViewById<TextView>(R.id.rmssd_placeholder).text=if(buffered<300) "RMSSD心电窗口：$buffered/300秒 · 还需缓存${300-buffered}秒" else "心电窗口已满 · 等待有效RMSSD"
         val metric=viewModel.repository.metricsFlow.value
         val valid=metric.rmssd>0 && android.os.SystemClock.elapsedRealtime()-metric.calculatedAtMs in 0..3000
+        val window=com.example.platform.ecg.EcgDataRepository.FEEDBACK_WINDOW_SECONDS
+        root.findViewById<TextView>(R.id.rmssd_placeholder).text=when {
+            !wristReady -> "连接腕表后采集 · 60秒窗口"
+            !mainActivity.isWristbandCollecting() -> "开始采集后计算 · 60秒窗口"
+            valid -> "60秒滚动计算 · 每秒更新"
+            buffered<window -> "采集心电 · 还需${window-buffered}秒"
+            else -> "窗口已满 · 等待有效RMSSD"
+        }
         fun number(value:Double?)=value?.let { "%.1f".format(it) } ?: "—"
         val baseline=manager.baselineRmssd.value
         root.findViewById<TextView>(R.id.metric_rmssd).text="当前 RMSSD\n${number(metric.rmssd.takeIf { valid })} ms"
         root.findViewById<TextView>(R.id.metric_baseline).text="基线\n${number(baseline)} ms"
         val threshold=baseline?.times(1.2).takeIf { config is com.example.platform.logic.strategy.InterventionConfig.Threshold }
         root.findViewById<TextView>(R.id.metric_threshold).text=if(config is com.example.platform.logic.strategy.InterventionConfig.Fixed) "固定参数\n不参与反馈切换" else if(config is com.example.platform.logic.strategy.InterventionConfig.Trend) "趋势判定\n快慢均线差 ±0.5" else "判定阈值\n${number(threshold)} ms"
-        val target=threshold?.toFloat()
-        if(target!=displayedThreshold) {
-            displayedThreshold=target;lineChart.axisLeft.removeAllLimitLines()
-            target?.let { lineChart.axisLeft.addLimitLine(com.github.mikephil.charting.components.LimitLine(it,"阈值").apply { lineColor=Color.rgb(220,38,38);textColor=lineColor;lineWidth=1f }) }
-            lineChart.invalidate()
-        }
         fun card(id:Int,title:String,param:com.example.platform.tvns.StimParam?,role:Int) {
             val text=root.findViewById<TextView>(id)
             val active=adjustable && manager.activeParameter.value==role
@@ -274,96 +256,6 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
             else -> "模式 ${state.modeId} · 运行中 · 设备回读${state.intensity}档"
         }
     }
-    private var displayedThreshold:Float?=null
-
-    private fun initChart() {
-        // 使用 apply 块配置图表
-        lineChart.apply {
-            setBackgroundColor(Color.rgb(248, 250, 252))
-            setNoDataTextColor(Color.rgb(100, 116, 139))
-            setVisibleXRangeMaximum(400f)
-            isDoubleTapToZoomEnabled = false
-            description.isEnabled = false
-            isDragEnabled = false
-            isHighlightPerTapEnabled = false
-            axisRight.textColor = Color.WHITE
-            xAxis.textColor = Color.WHITE
-            setScaleEnabled(false)
-
-            xAxis.apply {
-                setDrawAxisLine(false)
-                setDrawLabels(false)
-                setDrawGridLines(false)
-            }
-            axisLeft.apply {
-                setDrawAxisLine(false)
-                setDrawGridLines(true)
-                gridColor = Color.rgb(226, 232, 240)
-                textColor = Color.rgb(100, 116, 139)
-                axisMinimum = 0f
-                setDrawLabels(true)
-            }
-            axisRight.apply {
-                setDrawGridLines(false)
-                setDrawAxisLine(false)
-            }
-        }
-
-        // Only measured values may appear in the research chart.
-        val entries = ArrayList<Entry>()
-        lineChart.setNoDataText("等待有效 RMSSD 数据（5 分钟窗口）")
-        lineChart.axisRight.isEnabled=false
-        lineChart.legend.isEnabled=false
-        chartStartedAtMs = android.os.SystemClock.elapsedRealtime()
-
-        dataSet = LineDataSet(entries, "实测 RMSSD（ms）· 5 分钟窗口").apply {
-            color = Color.rgb(37, 99, 235)
-            lineWidth = 2.2f
-            setDrawCircles(true)
-            circleRadius = 2f
-            setCircleColor(Color.rgb(37, 99, 235))
-            setDrawCircleHole(false)
-            setDrawFilled(true)
-            fillColor = Color.rgb(191, 219, 254)
-            fillAlpha = 65
-            setDrawValues(false)
-            mode = LineDataSet.Mode.LINEAR
-        }
-
-        lineData = LineData(listOf<ILineDataSet>(dataSet))
-        lineChart.data = lineData
-        lineChart.invalidate()
-    }
-
-    /*
-    * 这个方法建议封装到 VM 内部
-    * */
-    private fun addEntry(value: Float) {
-        if (!value.isFinite() || value <= 0f) {
-            return
-        }
-        view?.findViewById<View>(R.id.rmssd_placeholder)?.visibility=View.GONE
-        lineData.notifyDataChanged() // 通知数据对象改变
-        lineChart.notifyDataSetChanged() // 通知图表控件改变
-
-        val maxCount = 25
-        lineChart.setVisibleXRangeMaximum(maxCount.toFloat())
-
-        if (dataSet.entryCount >= maxCount) {
-            dataSet.removeFirst()
-        }
-
-        val elapsedSeconds = (android.os.SystemClock.elapsedRealtime() - chartStartedAtMs) / 1000f
-        val entry = Entry(elapsedSeconds, value)
-        lineData.addEntry(entry, 0)
-        lineData.notifyDataChanged()
-        lineChart.notifyDataSetChanged()
-
-        lineChart.moveViewToX(elapsedSeconds)
-        lineChart.invalidate()
-        lineChart.fitScreen()
-    }
-
     private fun updateLFHFRatio(lf: Float, hf: Float) {
         if (!lf.isFinite() || !hf.isFinite() || lf <= 0f || hf <= 0f) {
             lfhProgressView.setData(0f, 0f, false)

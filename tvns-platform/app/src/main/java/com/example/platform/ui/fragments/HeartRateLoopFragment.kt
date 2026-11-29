@@ -48,10 +48,14 @@ class HeartRateLoopFragment : Fragment() {
     private var lastGoodHeartRate: Pair<Long, Double>? = null
     private var lastRenderToken: List<Any?>? = null
     private lateinit var summary: TextView
+    private lateinit var stopBanner:TextView
     private lateinit var device: TextView
     private lateinit var heartbeatStatus: TextView
     private lateinit var modeInfo: TextView
     private lateinit var logText: TextView
+    private lateinit var startReason: TextView
+    private var exitPending = false
+    private var exitDialog: android.app.AlertDialog? = null
     private lateinit var startButton: Button
     private lateinit var configureButton: Button
     private lateinit var settingsButton: Button
@@ -64,6 +68,7 @@ class HeartRateLoopFragment : Fragment() {
     private lateinit var decreaseButton: Button
     private lateinit var increaseButton: Button
     private var intensityPlan: LoopIntensityPlan? = null
+    private var currentParameterId: Int? = null
     private var adjustingLevel = false
     private var levelNotice = ""
     private var levelNoticeUntil = 0L
@@ -129,11 +134,12 @@ class HeartRateLoopFragment : Fragment() {
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#DBEAFE"))
         }
         summary = label("未开始",12f).apply { gravity=android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL }
+        stopBanner=label("",13f).apply { visibility=View.GONE;setPadding(10.dp(),7.dp(),10.dp(),7.dp()) }
         device = label("腕表未连接 · 刺激器未连接",11f)
         heartbeatStatus = label()
         modeInfo = label("请先连接设备",12f).apply { setPadding(0,3.dp(),0,3.dp()); maxLines=2 }
-        modeA = label("A 基础模式\n尚未设置",12f).apply { maxLines=3; setOnClickListener { showModeDetails(true) } }
-        modeB = label("B 触发模式\n尚未设置",12f).apply { maxLines=3; setOnClickListener { showModeDetails(false) } }
+        modeA = label("A基础参数\n尚未设置",12f).apply { maxLines=3; setOnClickListener { showModeDetails(true) } }
+        modeB = label("B触发参数\n尚未设置",12f).apply { maxLines=3; setOnClickListener { showModeDetails(false) } }
         triggerRecords = label("暂无记录",12f)
         logText = label("",11f)
         settingsLayout = LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
@@ -142,10 +148,11 @@ class HeartRateLoopFragment : Fragment() {
             number("越阈次数 N（窗口 N+2秒）", "3"), number("B 持续时长（秒）", "30"),
             number("冷却时长（秒）", "60"), number("恢复增量（须小于触发）", "2"),
             number("恢复持续时长（秒）", "5"), number("B 档位", "0"),
-            number("A 已保存模式编号", "1"), number("A 档位", "0"),
-            number("B 已保存模式编号", ""), number("总运行时长（分钟）", "30")
+            number("A 来源模式编号", "1"), number("A 档位", "0"),
+            number("B 来源模式编号", ""), number("总运行时长（分钟）", "30")
         )
         arrangeSettings()
+        restoreParameterTemplates()
         configureButton = button("连接设备") {
             val main = requireActivity() as MainActivity
             when {
@@ -158,6 +165,7 @@ class HeartRateLoopFragment : Fragment() {
             if (starting || session?.closed == false) showError("请先停止闭环再修改参数")
             else { (settingsLayout.parent as? ViewGroup)?.removeView(settingsLayout); showSettingsDialog() }
         }
+        startReason = label("",12f)
         startButton = button("开始闭环") { begin() }
         stopButton = button("停止") { requestStop() }
         decreaseButton = button("−") { adjustLevel(-1) }.apply { contentDescription="降低一档，零档关闭输出但继续闭环" }
@@ -177,10 +185,13 @@ class HeartRateLoopFragment : Fragment() {
         // Preserve the familiar ECG/HR card followed by the device/mode card.
         contentLayout.removeAllViews()
         contentLayout.addView(LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL;minimumHeight=58.dp();setPadding(0,0,140.dp(),0)
             gravity=android.view.Gravity.CENTER_VERTICAL
-            addView(label("心率反馈闭环",20f).apply { setTypeface(null,android.graphics.Typeface.BOLD) },LinearLayout.LayoutParams(0,-2,1f))
-            addView(summary,LinearLayout.LayoutParams(-2,-2))
-        },LinearLayout.LayoutParams(-1,34.dp()))
+            addView(label("心率反馈闭环",20f).apply { setTypeface(null,android.graphics.Typeface.BOLD) },LinearLayout.LayoutParams(-1,-2))
+            summary.gravity=android.view.Gravity.START
+            addView(summary,LinearLayout.LayoutParams(-1,-2))
+        },LinearLayout.LayoutParams(-1,-2))
+        contentLayout.addView(stopBanner,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=5.dp() })
         val compact=resources.displayMetrics.heightPixels/resources.displayMetrics.density<850
         val chartPanel=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL;setPadding(10.dp(),7.dp(),10.dp(),6.dp())
@@ -196,7 +207,7 @@ class HeartRateLoopFragment : Fragment() {
         contentLayout.addView(LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL;setPadding(10.dp(),7.dp(),10.dp(),7.dp())
             background=panelBackground("#FFFFFF","#E2E8F0")
-            addView(label("刺激设备 · A / B 模式",13f).apply { setTextColor(android.graphics.Color.parseColor("#2563EB")) },LinearLayout.LayoutParams(-1,22.dp()))
+            addView(label("刺激设备 · A / B参数",13f).apply { setTextColor(android.graphics.Color.parseColor("#2563EB")) },LinearLayout.LayoutParams(-1,22.dp()))
             addView(device,LinearLayout.LayoutParams(-1,20.dp()))
             addView(pair(modeA,modeB,-2),LinearLayout.LayoutParams(-1,-2).apply { topMargin=3.dp();bottomMargin=5.dp() })
             addView(pair(configureButton,settingsButton,40.dp()))
@@ -237,18 +248,59 @@ class HeartRateLoopFragment : Fragment() {
         }
         recordsPanel.addView(details,android.widget.FrameLayout.LayoutParams(-1,-2))
         contentLayout.addView(recordsPanel,LinearLayout.LayoutParams(-1,(if(compact)140 else 180).dp()))
+        contentLayout.addView(startReason,LinearLayout.LayoutParams(-1,-2))
         contentLayout.addView(pair(startButton,stopButton,48.dp()),LinearLayout.LayoutParams(-1,48.dp()).apply { topMargin=5.dp() })
         return contentLayout
     }
 
-    private fun requestStop() {
+    fun requestExitAfterStop(onStopped: () -> Unit) {
+        if (exitPending || exitDialog?.isShowing == true) return
+        val active = session
+        if (!starting && (active == null ||
+                (active.closed && active.engine.phase == HeartRateLoopPhase.STOPPED))) {
+            onStopped(); return
+        }
+        exitDialog = android.app.AlertDialog.Builder(requireContext())
+            .setTitle("结束并退出实验？")
+            .setMessage("离开将结束本次闭环并停止刺激，等待设备确认停止后退出。")
+            .setNegativeButton("留在实验", null)
+            .setPositiveButton("结束并退出") { _, _ ->
+                exitPending = true
+                val startupJob = startup
+                startupJob?.cancel()
+                controlScope.launch {
+                    try {
+                        startupJob?.join()
+                        val current = session
+                        if (current != null && !current.closed) current.stop()
+                        while (current != null && !current.closed) delay(100)
+                        // An explicit retry after a failed stop must be able to verify the
+                        // physical device again; the terminal ERROR phase itself cannot reset.
+                        val retriedStop = current?.closed == true && current.engine.phase == HeartRateLoopPhase.ERROR
+                        if(retriedStop) { activityController.stopAndConfirmManual();current?.engine?.confirmStopRetry() }
+                        if (current != null && current.engine.phase != HeartRateLoopPhase.STOPPED && !retriedStop) {
+                            showError("停止未确认，请确认设备停止后重试退出")
+                            return@launch
+                        }
+                        if (current == null) activityController.stopAndConfirmManual()
+                        if (isAdded) onStopped()
+                    } catch (error: Exception) {
+                        if (error !is CancellationException) showError("停止未确认：${error.message}")
+                    } finally { exitPending = false }
+                }
+            }.show()
+    }
+
+    fun requestStop() {
         startup?.cancel()
         val active=session
         if(active!=null && !active.closed) { active.stop(); return }
         controlScope.launch {
             val feedback=try {
                 activityController.stopAndConfirmManual()
-                "设备已确认停止"
+                if(session?.engine?.phase==HeartRateLoopPhase.ERROR)session?.engine?.confirmStopRetry()
+                render()
+                session?.engine?.let { LoopStopPresentation.message(it) } ?: "设备已确认停止"
             } catch(error:Exception) { "停止未确认：${error.message}" }
             context?.let { Toast.makeText(it,feedback,Toast.LENGTH_LONG).show() }
             if(view!=null) summary.text=feedback
@@ -282,10 +334,10 @@ class HeartRateLoopFragment : Fragment() {
         val state=activityController.status.value
         val description=modeDescription(mode)+"\n初始配置：${fields[if(base)9 else 7].text}档"+
             (plan?.let { "\n本次${if(session?.closed==true) "最终" else ""}目标：${it.level(id!!)}档" } ?: "")+
-            (if(state?.modeId==id && state!=null) "\n设备回读：${state.intensity}档 · ${state.state.label}" else "")+
+            (if(currentParameterId==id && session?.closed==false && state!=null) "\n设备回读：${state.intensity}档 · ${state.state.label}" else "")+
             "\n降档会限制 A/B 后续强度；调高只影响当前模式。"+
             if(base) "\n总运行 ${fields[11].text}分钟" else "\n每次持续 ${durationLabel(fields[3].text.toString().toIntOrNull() ?: 0)}，随后恢复A"
-        val dialog=android.app.AlertDialog.Builder(requireContext()).setTitle(if(base)"A 基础模式" else "B 触发模式")
+        val dialog=android.app.AlertDialog.Builder(requireContext()).setTitle(if(base)"A参数(来源模式)" else "B参数(来源模式)")
             .setMessage(description).setPositiveButton("关闭",null)
         if(!starting && session?.closed!=false) dialog.setNeutralButton("设备参数") { _,_-> (requireActivity() as MainActivity).connectVNSDevice() }
         tintDialogButtons(dialog.show())
@@ -385,13 +437,13 @@ class HeartRateLoopFragment : Fragment() {
                 panel.addView(summary);modeSummaries[idIndex]=summary
             }
         }
-        section("A  基础刺激 · 基线与等待阶段运行", listOf(8, 9))
-        section("B  触发刺激 · 到时恢复 A", listOf(10, 7, 3))
+        section("A参数(来源模式) · 基线与等待", listOf(8, 9))
+        section("B参数(来源模式) · 到时恢复A参数", listOf(10, 7, 3))
         section("触发与恢复规则", listOf(0, 1, 2, 4, 5, 6))
         settingsPreview=TextView(requireContext()).apply { text="请读取设备模式后选择 A / B";textSize=12f;setTextColor(android.graphics.Color.parseColor("#1D4ED8")) }
         settingsLayout.addView(settingsPreview)
         settingsLayout.addView(TextView(requireContext()).apply {
-            text = "0档关闭输出，闭环继续运行，可随时调高。结束请点击停止；设备疗程到期会提前结束。"
+            text = "0档关闭输出，闭环继续运行。参数回读不代表物理波形已确认；结束请点击停止。"
             textSize = 11f; setTextColor(android.graphics.Color.parseColor("#64748B"));setPadding(4.dp(), 0, 4.dp(), 4.dp())
         })
     }
@@ -412,7 +464,7 @@ class HeartRateLoopFragment : Fragment() {
                     label.startsWith("恢复持续") -> "恢复持续 / 秒"
                     label.startsWith("冷却") -> "冷却时长 / 秒"
                     label.startsWith("触发增量") -> "触发增量 / bpm"
-                    label.contains("模式编号") -> "模式编号"
+                    label.contains("模式编号") -> "来源模式"
                     label.contains("档位") -> "初始强度 / 档"
                     else -> "持续时长 / 秒"
                 };textSize = 11f; setTextColor(android.graphics.Color.parseColor("#475569"));setPadding(0,0,0,3.dp())
@@ -443,7 +495,7 @@ class HeartRateLoopFragment : Fragment() {
             text="闭环模式设置";textSize=20f;setTypeface(null,android.graphics.Typeface.BOLD);setTextColor(android.graphics.Color.parseColor("#0F172A"))
         })
         root.addView(TextView(requireContext()).apply {
-            text="先配置 A / B，再设置触发与恢复条件";textSize=12f;setTextColor(android.graphics.Color.parseColor("#64748B"));setPadding(0,4.dp(),0,10.dp())
+            text="A/B 使用本地参数模板；重新读取将替换可选来源，保存后生效。0档保留，表示无输出。";textSize=12f;setTextColor(android.graphics.Color.parseColor("#64748B"));setPadding(0,4.dp(),0,10.dp())
         })
         (totalDurationCell.parent as? ViewGroup)?.removeView(totalDurationCell)
         root.addView(totalDurationCell, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=6.dp() })
@@ -459,7 +511,7 @@ class HeartRateLoopFragment : Fragment() {
                 b.isSelected=i==page
             }
         }
-        listOf("A / B 刺激模式","时间与触发规则").forEachIndexed { i,label ->
+        listOf("A/B参数(来源模式)","时间与触发规则").forEachIndexed { i,label ->
             val tab=com.google.android.material.button.MaterialButton(requireContext()).apply {
                 text=label;textSize=13f;isAllCaps=false;cornerRadius=10.dp();setOnClickListener { selectTab(i) }
             }
@@ -486,7 +538,7 @@ class HeartRateLoopFragment : Fragment() {
             actions.addView(this,LinearLayout.LayoutParams(0,48.dp(),1f).apply { marginStart=4.dp();marginEnd=4.dp() });setOnClickListener { click() }
         }
         action("取消",false) { dialog.dismiss() }
-        action("保存设置",true) {
+        action("保存参数",true) {
             try {
                 val minutes=bMinutes.text.toString().toIntOrNull()
                 val seconds=bSeconds.text.toString().toIntOrNull()
@@ -494,12 +546,15 @@ class HeartRateLoopFragment : Fragment() {
                 fields[3].setText((minutes * 60 + seconds).toString())
                 require(modesLoaded) { "请先成功读取设备模式，再保存设置" }
                 require(fields.all { it.text.toString().isNotBlank() }) { "请填写全部参数，尤其是 B 模式编号" }
-                readConfig()
+                val config = readConfig()
+                val candidates = availableModes.associate { it.id to it.copy(parameters = it.parameters.toMap()) }
+                validateTemplates(candidates, config.totalSeconds / 60)
                 require(fields[8].text.toString().toInt() in 1..8 && fields[10].text.toString().toInt() in 1..8) { "模式编号须为1～8" }
                 require(fields[8].text.toString().toInt()!=fields[10].text.toString().toInt()) { "A、B须使用不同模式编号" }
                 require(listOf(7,9).all { fields[it].text.toString().toInt() in 0..activityController.maximumLevel }) { "档位须为0～${activityController.maximumLevel}" }
-                savedModes=availableModes.filter { it.id in listOf(fields[8].text.toString().toInt(),fields[10].text.toString().toInt()) }.associateBy { it.id }
-                intensityPlan=null;levelNotice="";levelNoticeUntil=0
+                savedModes=candidates.filterKeys { it in listOf(fields[8].text.toString().toInt(),fields[10].text.toString().toInt()) }
+                persistParameterTemplates()
+                intensityPlan=null;currentParameterId=null;levelNotice="";levelNoticeUntil=0
                 saved=true;dialog.dismiss();render()
             } catch(e:Exception) { errorText.text=e.message?.takeUnless { it.startsWith("For input") } ?: "请按参数范围填写有效数字";errorText.visibility=View.VISIBLE }
         }
@@ -510,7 +565,7 @@ class HeartRateLoopFragment : Fragment() {
         dialog.window?.setLayout((resources.displayMetrics.widthPixels*0.94).toInt().coerceAtMost(640.dp()),ViewGroup.LayoutParams.WRAP_CONTENT)
         root.requestFocus()
         dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-        fun refresh() {
+        fun refresh(fromDevice: Boolean = true) {
             modesLoaded=false;reload.isEnabled=false
             modeSelectors.values.forEach { it.isEnabled=false }
             modeSummaries.values.forEach { it.text="参数待读取，当前摘要无效" }
@@ -518,11 +573,13 @@ class HeartRateLoopFragment : Fragment() {
             errorText.text="正在读取设备已保存模式…";errorText.visibility=View.VISIBLE
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
-                    val (deviceState,readModes)=activityController.readLoopSetup()
+                    check(!activityController.isLoopOwned) { "闭环占用中，不能重新读取来源参数" }
+                    val (deviceState,readModes)=if(fromDevice || availableModes.isEmpty()) activityController.readLoopSetup()
+                        else (activityController.status.value ?: error("设备状态未知")) to availableModes
                     val modes=readModes.sortedBy { it.id }
                     if(!dialog.isShowing)return@launch
                     require(modes.size>=2) { "设备仅有一个模式，请先编辑并保存另一个 B 模式" }
-                    availableModes=modes
+                    availableModes=modes.map { it.copy(parameters = it.parameters.toMap()) }
                     val aId=if(savedModes.isEmpty()) deviceState.modeId else fields[8].text.toString().toIntOrNull()
                     val (a,b)=LoopModeSelection.defaults(modes,aId,fields[10].text.toString().toIntOrNull())
                     fields[8].setText(a.id.toString());fields[10].setText(b.id.toString())
@@ -569,7 +626,7 @@ class HeartRateLoopFragment : Fragment() {
             fields[11].removeTextChangedListener(totalWatcher)
             if(!saved)fields.zip(snapshot).forEach { (field,value)->field.setText(value) }
         }
-        refresh()
+        refresh(fromDevice = availableModes.isEmpty())
     }
     private fun updateSettingsPreview() {
         val selected=listOf(8,10).map { index -> availableModes.firstOrNull { it.id==fields[index].text.toString().toIntOrNull() } }
@@ -577,12 +634,15 @@ class HeartRateLoopFragment : Fragment() {
         val a=selected[0];val b=selected[1]
         val warning=when {
             a==null || b==null -> "请先读取完整模式"
-            a.id==b.id -> "A、B不能选择相同模式编号"
+            a.id==b.id -> "A、B不能选择相同来源模式编号"
+            a.flags!=b.flags -> "同槽热更新要求相同门控/SHAM flags"
             LoopModeSelection.sameWaveform(a,b) -> "提醒：A/B波形参数相同，编号不同不代表刺激不同"
             else -> ""
         }
         val duration=fields[3].text.toString().toIntOrNull()?.let(::durationLabel) ?: "待填写"
-        settingsPreview.text="总运行 ${fields[11].text}分钟 · 每次触发 B $duration，然后恢复 A" + if(warning.isEmpty()) "" else "\n$warning"
+        settingsPreview.text="总运行 ${fields[11].text}分钟 · 每次使用 B参数 $duration，然后恢复 A参数\n"+
+            "使用设备模式${a?.id ?: '?'}运行：期间写入 A/B，结束保留最后参数；B来源模式不改动。"+
+            if(warning.isEmpty()) "" else "\n$warning"
     }
     private fun durationLabel(seconds: Int): String = when {
         seconds < 60 -> "${seconds}秒"
@@ -611,7 +671,9 @@ class HeartRateLoopFragment : Fragment() {
         } ?: "未知"
         return "${if(mode.type==0) "Tonic" else "Burst"} · ${n("freq")} Hz · ${n("pw")} μs"+
             (if(mode.type==1) "\n簇频率 ${n("bfreq")} Hz · 每簇 ${n("bn")}周期" else "")+
-            "\n开 ${n("on",1e6)}秒 / 关 ${n("off",1e6)}秒 · 设备疗程 ${mode.durationMinutes}分钟"+
+            "\n开 ${n("on",1e6)}秒 / 关 ${n("off",1e6)}秒 · 来源疗程 ${mode.durationMinutes}分钟"+
+            " · flags=${mode.flags}" +
+            "\n完整来源字段：" + p.toSortedMap().entries.joinToString(" · ") { "${it.key}=${it.value}" } +
             (if(mode.flags and 1 !=0) " · SHAM" else "")
     }
     private fun deviceDescription(value: com.example.platform.sj01.Sj01Status?): String {
@@ -666,16 +728,17 @@ class HeartRateLoopFragment : Fragment() {
                             if (value == null) active.fault("刺激设备连接失效：${activityController.connectionIssue}")
                             else if (stablePhase(phase)) {
                                 val plan = intensityPlan ?: return@collect
-                                val expectedMode = if (phase == HeartRateLoopPhase.STIMULATING) plan.triggerId else plan.baseId
+                                val logicalId = currentParameterId ?: return@collect
+                                val expectedMode = lease?.modeId ?: return@collect
                                 if (value.state != TherapyState.RUNNING)
                                     active.fault(if(value.remainingSeconds==0) "设备疗程已到期，结束闭环，不自动续疗程" else "刺激已停止或暂停")
                                 else if (value.modeId != expectedMode)
                                     active.hardwareModeChanged(value.modeId)
                                 else if (value.intensity !in 0..activityController.maximumLevel)
                                     active.fault("设备回报档位超出已确认范围")
-                                else if (value.intensity != plan.level(value.modeId)) {
-                                    confirmLevel(plan, value.modeId, value.intensity)
-                                    active.annotate("LEVEL_OBSERVED mode=${value.modeId} level=${value.intensity}")
+                                else if (value.intensity != plan.level(logicalId)) {
+                                    confirmLevel(plan, logicalId, value.intensity)
+                                    active.annotate("LEVEL_OBSERVED parameter=$logicalId slot=${value.modeId} level=${value.intensity}")
                                 }
                             }
                         }
@@ -694,6 +757,7 @@ class HeartRateLoopFragment : Fragment() {
             require(savedModes.isNotEmpty()) { "请先读取设备模式并保存 A/B 模式设置" }
             require(fields[10].text.toString().trim().isNotEmpty()) { "请填写触发刺激 B 的模式编号" }
             config = readConfig()
+            validateTemplates(savedModes, config.totalSeconds / 60)
             level = fields[7].text.toString().toInt()
             require(level in 0..activityController.maximumLevel) { "B档位须为0～${activityController.maximumLevel}" }
             require(fields[9].text.toString().toInt() in 0..activityController.maximumLevel) { "A档位须为0～${activityController.maximumLevel}" }
@@ -708,11 +772,11 @@ class HeartRateLoopFragment : Fragment() {
                 val baseId = fields[8].text.toString().toInt()
                 val baseLevel = fields[9].text.toString().toInt()
                 val triggerId = fields[10].text.toString().toInt()
-                val modes = controller.readModes()
-                val baseMode = modes.firstOrNull { it.id == baseId } ?: error("基础模式 A 不存在")
-                val triggerMode = modes.firstOrNull { it.id == triggerId } ?: error("触发模式 B 不存在")
-                require(savedModes[baseId]==baseMode && savedModes[triggerId]==triggerMode) { "设备模式参数已变化，请重新读取并核对 A/B 模式" }
-                val deviceLease = controller.acquireLoop().copy(modeId = triggerId)
+                // Frozen source templates survive overwrites of the A runtime slot and repeated starts.
+                val templates = savedModes
+                val baseMode = templates.getValue(baseId)
+                val triggerMode = templates.getValue(triggerId)
+                val deviceLease = controller.acquireLoop().copy(modeId = baseId)
                 acquired = deviceLease
                 if (!(requireActivity() as MainActivity).ensureExperimentCollection()) error("腕表采集未启动")
                 model.repository.switchMode(AppMode.HEART_RATE_TRIGGER)
@@ -722,32 +786,38 @@ class HeartRateLoopFragment : Fragment() {
                 recorder = recording; lastFile = recording.file; lease = deviceLease
                 val plan = LoopIntensityPlan(baseId, baseLevel, triggerId, level)
                 intensityPlan = plan
+                currentParameterId = null
                 levelNotice="";levelNoticeUntil=0
                 recentEvents.clear()
                 triggerHistory.clear(); heartTrend.reset(); lastRmssd = null; latestTrendSample = null; lastGoodHeartRate = null
-                modeInfo.text = "A：模式 $baseId · $baseLevel 档；B：模式 $triggerId · $level 档。基线在 A 刺激期间建立。"
+                modeInfo.text = "运行槽 $baseId；A来源 $baseId · $baseLevel 档；B来源 $triggerId · $level 档。基线使用A参数。"
                 val endpoint = object : HeartRateLoopEndpoint {
                     private fun observeBeforeSwitch(state: com.example.platform.sj01.Sj01Status) {
-                        if (state.state == TherapyState.RUNNING) {
+                        if (state.state == TherapyState.RUNNING && currentParameterId != null) {
+                            check(state.modeId == deviceLease.modeId) { "设备运行槽已改变" }
+                            val logicalId = currentParameterId!!
                             require(state.intensity in 0..controller.maximumLevel) { "设备回报档位无效" }
-                            if (state.intensity != plan.level(state.modeId)) {
-                                confirmLevel(plan, state.modeId, state.intensity)
-                                session?.annotate("LEVEL_BEFORE_SWITCH mode=${state.modeId} level=${state.intensity}")
+                            if (state.intensity != plan.level(logicalId)) {
+                                confirmLevel(plan, logicalId, state.intensity)
+                                session?.annotate("LEVEL_BEFORE_UPDATE parameter=$logicalId slot=${state.modeId} level=${state.intensity}")
                             }
                         }
                     }
                     override suspend fun baseConfirmed() {
-                        controller.switchLoopModeConfirmed(deviceLease, baseId, baseLevel, ::observeBeforeSwitch,
+                        controller.applyLoopParametersConfirmed(deviceLease, baseMode, config.totalSeconds / 60, ::observeBeforeSwitch,
                             trace = { session?.annotate(it) }) { plan.level(baseId) }
+                        currentParameterId = baseId
                         if (session?.engine?.phase == HeartRateLoopPhase.PREPARING) model.repository.clearData()
                     }
-                    override suspend fun startConfirmed() = controller.switchLoopModeConfirmed(deviceLease, triggerId, level, ::observeBeforeSwitch,
-                        trace = { session?.annotate(it) }) { plan.level(triggerId) }
+                    override suspend fun startConfirmed() {
+                        controller.applyLoopParametersConfirmed(deviceLease, triggerMode, config.totalSeconds / 60, ::observeBeforeSwitch,
+                            trace = { session?.annotate(it) }) { plan.level(triggerId) }
+                        currentParameterId = triggerId
+                    }
                     override fun cancelPendingStart() = controller.cancelLoopStart(deviceLease)
                     override suspend fun stopConfirmed() {
                         try {
                             controller.stopLoopConfirmed(deviceLease)
-                            context?.let { Toast.makeText(it, "设备已回读确认停止", Toast.LENGTH_LONG).show() }
                         } catch (error: Exception) {
                             context?.let { Toast.makeText(it, "停止未确认，请使用设备停止键：${error.message}", Toast.LENGTH_LONG).show() }
                             throw error
@@ -761,16 +831,24 @@ class HeartRateLoopFragment : Fragment() {
                 }
                 session = HeartRateLoopSession(HeartRateLoop(config), endpoint, controlScope,
                     SystemClock::elapsedRealtime, { event, sample, engine ->
-                        recording.write(event, sample, engine)
+                        val ackLevel = when(event) {
+                            "START_ACK" -> plan.level(triggerId)
+                            "BASE_A_ACK" -> plan.level(baseId)
+                            else -> null
+                        }
+                        val recordedEvent = if (ackLevel == null) event else
+                            "$event target_level=$ackLevel,zero_output=${ackLevel == 0},waveform_verified=false"
+                        recording.write(recordedEvent, sample, engine)
                         val label = when (event) {
                             "TRIGGER_DECISION" -> "第${engine.triggerCount}次 · 心率 ${sample?.heartRate?.let { String.format(Locale.US,"%.1f",it) } ?: "--"} · 触发请求"
-                            "START_ACK" -> "第${engine.triggerCount}次 · B 已确认启动"
-                            "BASE_A_ACK" -> if(engine.triggerCount > 0) "第${engine.triggerCount}次 · 已恢复 A" else "A 已确认启动"
+                            "START_ACK" -> "第${engine.triggerCount}次 · " + if(ackLevel == 0) "B参数已更新·0档无输出" else "B参数已回读·目标${ackLevel}档(输出待验证)"
+                            "BASE_A_ACK" -> if(engine.triggerCount > 0) "第${engine.triggerCount}次 · A参数已回读" else "A参数已回读"
                             "TOTAL_DURATION_REACHED" -> "总运行时长到达 · 请求停止"
-                            "STOP_ACK" -> "设备已确认停止"
+                            "STOP_ACK" -> LoopStopPresentation.message(engine)
                             else -> if(event.startsWith("FAULT")) event.replace("FAULT", "异常") else null
                         }
                         if(label != null) {
+                            if(event=="STOP_ACK")context?.let { Toast.makeText(it,label,Toast.LENGTH_LONG).show() }
                             val time = java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date())
                             triggerHistory.addLast("$time  $label")
                             while(triggerHistory.size > 8) triggerHistory.removeFirst()
@@ -796,14 +874,51 @@ class HeartRateLoopFragment : Fragment() {
         HeartRateLoopPhase.BASELINE, HeartRateLoopPhase.ARMED, HeartRateLoopPhase.STIMULATING,
         HeartRateLoopPhase.COOLDOWN, HeartRateLoopPhase.RECOVERY)
 
+    private fun validateTemplates(templates: Map<Int, com.example.platform.sj01.Sj01Mode>, durationMinutes: Int) {
+        val a = templates[fields[8].text.toString().toIntOrNull()] ?: error("请读取 A 来源模式参数")
+        val b = templates[fields[10].text.toString().toIntOrNull()] ?: error("请读取 B 来源模式参数")
+        require(a.id != b.id) { "A/B参数须选择不同来源模式" }
+        require(a.flags == b.flags) { "同槽热更新要求 A/B 使用相同门控/SHAM flags，请修改来源模式后重新读取" }
+        listOf(a, b).forEach { com.example.platform.sj01.Sj01ModeValidation.validate(it.parameters, durationMinutes) }
+    }
+    private fun persistParameterTemplates() {
+        val root=org.json.JSONObject()
+        root.put("fields",org.json.JSONArray(fields.map { it.text.toString() }))
+        root.put("templates",org.json.JSONArray().apply {
+            savedModes.values.forEach { mode -> put(org.json.JSONObject().apply {
+                put("id",mode.id);put("type",mode.type);put("flags",mode.flags);put("duration",mode.durationMinutes)
+                put("parameters",org.json.JSONObject(mode.parameters))
+            }) }
+        })
+        requireContext().getSharedPreferences("heart_rate_parameter_templates",android.content.Context.MODE_PRIVATE)
+            .edit().putString("saved",root.toString()).apply()
+    }
+    private fun restoreParameterTemplates() {
+        val text=requireContext().getSharedPreferences("heart_rate_parameter_templates",android.content.Context.MODE_PRIVATE)
+            .getString("saved",null) ?: return
+        runCatching {
+            val root=org.json.JSONObject(text);val values=root.getJSONArray("fields")
+            require(values.length()==fields.size)
+            val modes=root.getJSONArray("templates")
+            val templates=(0 until modes.length()).map { index ->
+                val item=modes.getJSONObject(index);val p=item.getJSONObject("parameters")
+                com.example.platform.sj01.Sj01Mode(item.getInt("id"),item.getInt("type"),item.getInt("flags"),item.getInt("duration"),
+                    p.keys().asSequence().associateWith { p.getDouble(it) })
+            }.associateBy { it.id }
+            require(templates.size==2)
+            val minutes=values.getString(11).toInt();require(minutes in 1..99)
+            templates.values.forEach { com.example.platform.sj01.Sj01ModeValidation.validate(it.parameters,minutes) }
+            fields.forEachIndexed { index,field -> field.setText(values.getString(index)) }
+            savedModes=templates;availableModes=templates.values.toList()
+            updateSettingsPreview()
+        }.onFailure { android.util.Log.w("HeartRateLoop","Stored parameter templates ignored",it) }
+    }
+
     private fun readConfig(): HeartRateLoopConfig {
         val minutes = fields[11].text.toString().toIntOrNull()
-        require(minutes != null && minutes in 1..1440) { "总运行时长须为1～1440分钟" }
+        require(minutes != null && minutes in 1..99) { "总运行时长须为1～99分钟" }
         val bDuration=fields[3].text.toString().toIntOrNull()
         require(bDuration != null && bDuration in 1..minutes*60) { "每次 B 持续须大于0，且不超过闭环总时长" }
-        availableModes.firstOrNull { it.id == fields[10].text.toString().toIntOrNull() }?.let {
-            require(bDuration <= it.durationMinutes*60) { "B 持续时间不能超过该设备模式的疗程（${it.durationMinutes}分钟），请缩短持续时间或编辑设备模式" }
-        }
         return HeartRateLoopConfig(fields[0].text.toString().toInt(), fields[1].text.toString().toDouble(),
             fields[2].text.toString().toInt(), fields[3].text.toString().toInt(),
             fields[4].text.toString().toInt(), fields[5].text.toString().toDouble(), fields[6].text.toString().toInt(),
@@ -816,17 +931,19 @@ class HeartRateLoopFragment : Fragment() {
         val plan = intensityPlan ?: return
         val state = activityController.status.value ?: return
         if (active.closed || adjustingLevel || !stablePhase(active.engine.phase)) return
+        val logicalId = currentParameterId ?: return
+        if (state.modeId != owned.modeId) return
         val target = state.intensity + delta
         if (target < 0) return
         if (target > activityController.maximumLevel) return
         adjustingLevel = true; render()
         controlScope.launch {
             try {
-                active.annotate("LEVEL_REQUEST mode=${state.modeId} level=$target")
-                activityController.adjustLoopIntensityConfirmed(owned, state.modeId, target) {
-                    confirmLevel(plan, state.modeId, target)
+                active.annotate("LEVEL_REQUEST parameter=$logicalId slot=${owned.modeId} level=$target")
+                activityController.adjustLoopIntensityConfirmed(owned, owned.modeId, target) {
+                    confirmLevel(plan, logicalId, target)
                 }
-                active.annotate("LEVEL_ACK mode=${state.modeId} level=$target")
+                active.annotate("LEVEL_ACK parameter=$logicalId slot=${owned.modeId} level=$target")
             } catch (error: Exception) {
                 if (!active.closed && stablePhase(active.engine.phase)) active.fault("调档未确认：${error.message}")
             } finally { adjustingLevel = false; render() }
@@ -862,11 +979,19 @@ class HeartRateLoopFragment : Fragment() {
             if(busy)engine?.let { ((it.deadlineMs-now).coerceAtLeast(0)+999)/1000 } else null,
             devices.device1Connected.value,devices.device2Connected.value,activityController.status.value,
             (requireActivity() as MainActivity).isWristbandCollecting(),savedModes,fields.map { it.text.toString() },
-            adjustingLevel,notice,plan?.let { it.level(it.baseId) },plan?.let { it.level(it.triggerId) },
+            adjustingLevel,currentParameterId,notice,engine?.stopConfirmed,engine?.stopReason,plan?.let { it.level(it.baseId) },plan?.let { it.level(it.triggerId) },
             sample?.sequence,sample?.receivedAtMs?.let { now-it in 0..1500 },
             lastGoodHeartRate?.first?.let { now-it in 0..5000 },recentEvents.lastOrNull(),heartbeatStatus.text.toString())
         if(token==lastRenderToken) { heartTrend.invalidate();return }
         lastRenderToken=token
+        val terminal=engine?.phase in setOf(HeartRateLoopPhase.STOPPED,HeartRateLoopPhase.ERROR)
+        stopBanner.visibility=if(terminal)View.VISIBLE else View.GONE
+        if(terminal && engine!=null) {
+            stopBanner.text=LoopStopPresentation.message(engine)
+            val confirmed=engine.stopConfirmed
+            stopBanner.background=panelBackground(if(!confirmed)"#FFF1F2" else if(engine.phase==HeartRateLoopPhase.ERROR)"#FFFBEB" else "#F0FDFA", "#E2E8F0")
+            stopBanner.setTextColor(android.graphics.Color.parseColor(if(!confirmed)"#BE123C" else if(engine.phase==HeartRateLoopPhase.ERROR)"#92400E" else "#0F766E"))
+        }
         fields.forEach { it.isEnabled = !busy }
         settingsLayout.visibility = if (busy) View.GONE else View.VISIBLE
         val state = activityController.status.value
@@ -888,25 +1013,34 @@ class HeartRateLoopFragment : Fragment() {
         stopButton.isEnabled=busy || devices.device2Connected.value==true || state!=null || engine?.phase==HeartRateLoopPhase.ERROR
         device.text="腕表：${if(collecting) "采集中" else if(wristReady) "已连接" else "未连接"}  ·  刺激器：${if(stimReady) state!!.state.label else "未连接"}"
         val instruction=when {
+            engine?.phase==HeartRateLoopPhase.ERROR && !engine.stopConfirmed -> "请先确认刺激器已停止，再检查设备。"
+            engine?.phase==HeartRateLoopPhase.ERROR && engine.stopConfirmed -> LoopStopPresentation.guidance(engine) ?: "请查看结束原因，排除问题后重新开始。"
             engine?.phase==HeartRateLoopPhase.ERROR && (!stimReady || !idle) -> "请确认刺激器已停止，再重新连接设备"
             !wristReady -> if(stimReady) "请连接腕表" else "第一步：连接腕表，再连接刺激器"
             !stimReady -> "请继续连接刺激器"
             !idle -> "请先点击停止，结束设备已有刺激"
-            !configured -> "第二步：设置 A / B 模式与触发条件"
+            !configured -> "第二步：设置 A / B 参数与触发条件"
             !levelsReady -> "请设置有效 A / B 档位（可从0档开始）"
             else -> "准备就绪，点击开始后自动运行 A"
         }
         val operationHint=when {
-            busy && switchingId!=null -> "正在切换至 ${if(switchingId==plan?.baseId) "A" else "B"}：先清零，再设置目标档位，等待设备确认"
+            busy && switchingId!=null -> "正在更新 ${if(switchingId==plan?.baseId) "A" else "B"}参数至运行槽 ${lease?.modeId}，等待参数回读"
             busy && engine?.phase==HeartRateLoopPhase.STOPPING -> "正在停止，等待设备确认；设备回读前不视为已停止"
             busy && notice!=null -> notice
             busy && state?.intensity==0 -> "当前0档无输出 · 闭环继续，可点击＋调高"
             busy -> null
             else -> instruction
         }
+        startReason.text = when {
+            starting -> "准备中，请等待"
+            busy -> "实验运行中，请先停止后重新开始"
+            else -> instruction
+        }
         modeInfo.text=operationHint ?: ""
-        modeInfo.visibility=if(operationHint==null) View.GONE else View.VISIBLE
-        modeInfo.setTextColor(android.graphics.Color.parseColor(if(busy && notice!=null) "#B45309" else if(startButton.isEnabled) "#0F766E" else "#475569"))
+        modeInfo.visibility=if(operationHint==null || !busy) View.GONE else View.VISIBLE
+        val hintColor=if(engine?.phase==HeartRateLoopPhase.ERROR || (busy && notice!=null)) "#B45309" else if(startButton.isEnabled) "#0F766E" else "#475569"
+        modeInfo.setTextColor(android.graphics.Color.parseColor(hintColor))
+        startReason.setTextColor(android.graphics.Color.parseColor(hintColor))
         val adjustable = active != null && !active.closed && stablePhase(active.engine.phase) &&
             !adjustingLevel && state?.state == TherapyState.RUNNING
         decreaseButton.isEnabled = adjustable && (state?.intensity ?: 0)>0
@@ -914,7 +1048,7 @@ class HeartRateLoopFragment : Fragment() {
         increaseButton.isEnabled = adjustable && (state?.intensity ?: 0) < activityController.maximumLevel
         intensityInfo.text=when {
             adjustingLevel -> "调档中 · 实际 ${state?.intensity ?: "--"} 档"
-            busy && switchingId!=null -> "切换中 · 实际 ${state?.intensity ?: "--"} 档"
+            busy && switchingId!=null -> "参数更新中 · 实际 ${state?.intensity ?: "--"} 档"
             else -> "设备实际 ${state?.intensity ?: "--"} 档"
         }
         fun modeCard(target: TextView, name: String, idIndex: Int, levelIndex: Int) {
@@ -923,17 +1057,17 @@ class HeartRateLoopFragment : Fragment() {
             val mode = savedModes[id]
             val level = if (plan != null && id != null) plan.level(id) else fields[levelIndex].text.toString().toIntOrNull()
             val running = busy && switchingId==null && engine?.phase!=HeartRateLoopPhase.STOPPING &&
-                state?.state == TherapyState.RUNNING && state.modeId == id
-            val label=when { busy && switchingId!=null && switchingId==id -> "切换中"; running -> if(state?.intensity==0) "运行中·零输出" else "运行中"; state!=null && state.modeId==id && state.state==TherapyState.PAUSED -> "已暂停"; active?.closed==true && plan!=null -> "本次已结束"; else -> "模式 $id" }
-            target.text = if(mode==null) "$name ${if(idIndex==8) "基础模式" else "触发模式"}\n尚未设置" else
-                "$name ${if(idIndex==8) "基础" else "触发"} · $label\n"+
+                state?.state == TherapyState.RUNNING && currentParameterId == id
+            val label=when { busy && switchingId!=null && switchingId==id -> "参数更新中"; running -> if(state?.intensity==0) "运行中·零输出" else "参数已回读"; state!=null && currentParameterId==id && state.state==TherapyState.PAUSED -> "已暂停"; active?.closed==true && plan!=null -> "本次已结束"; else -> "待运行" }
+            target.text = if(mode==null) "${name}\n尚未设置" else
+                "${name} · $label\n"+
                 "${if(mode.type==0) "Tonic" else "Burst"} ${mode.parameters["freq"]?.toInt() ?: "--"} Hz · ${if(plan==null) "初始" else "目标"}$level 档"+
                 if(idIndex==10) " · ${durationLabel(fields[3].text.toString().toIntOrNull() ?: 0)}" else ""
             target.setPadding(8.dp(), 5.dp(), 8.dp(), 5.dp())
             target.background = panelBackground(if(running) "#EFF6FF" else "#F1F5F9", if(running) "#2563EB" else "#E2E8F0")
             target.setTextColor(android.graphics.Color.parseColor(if(running) "#1D4ED8" else "#64748B"))
         }
-        modeCard(modeA, "A", 8, 9); modeCard(modeB, "B", 10, 7)
+        modeCard(modeA, "A基础参数", 8, 9); modeCard(modeB, "B触发参数", 10, 7)
         triggerRecords.text = if(triggerHistory.isEmpty()) "暂无触发记录" else triggerHistory.joinToString("\n")
         fun format(value: Double?) = value?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
         val display = HeartRateThresholdPresentation.present(engine, sample, now, lastGoodHeartRate)
@@ -951,7 +1085,7 @@ class HeartRateLoopFragment : Fragment() {
         val bandStage = when {
             busy && engine?.phase in setOf(HeartRateLoopPhase.STIMULATING, HeartRateLoopPhase.RETURNING) &&
                 state?.state == TherapyState.RUNNING &&
-                state.modeId == intensityPlan?.triggerId -> HeartRateTrendView.Stage.STIMULATING
+                currentParameterId == intensityPlan?.triggerId -> HeartRateTrendView.Stage.STIMULATING
             busy && engine?.phase == HeartRateLoopPhase.STARTING -> HeartRateTrendView.Stage.CONFIRMING
             busy && engine?.phase == HeartRateLoopPhase.ARMED && engine.sustainedSeconds > 0 &&
                 sample?.qualityIssue == null && sample?.receivedAtMs?.let { now-it in 0..1500 } == true &&
@@ -961,7 +1095,10 @@ class HeartRateLoopFragment : Fragment() {
         heartTrend.setStage(now, bandStage)
         heartTrend.status = if(baselineProgress!=null) {
             if(baselineProgress.paused) "请保持静止，心率稳定后继续累计" else "保持静息，完成后自动进入触发监测"
-        } else if(busy) display.status else when {
+        } else if(busy) {
+            if(engine?.phase == HeartRateLoopPhase.STIMULATING && plan?.let { it.level(it.triggerId) } == 0)
+                "B参数已更新·0档无输出" else display.status
+        } else when {
             engine?.phase==HeartRateLoopPhase.ERROR && (!stimReady || !idle) -> "请检查刺激设备是否已停止"
             !wristReady -> "请先连接腕表"
             !collecting -> "开始后显示心率趋势"
@@ -981,11 +1118,12 @@ class HeartRateLoopFragment : Fragment() {
             if(age <= 10) "${format(it.second)} ms（${age}秒前，当前无效）" else "--"
         } ?: "--"
         summary.text = when {
-            active.closed -> "已结束 · ${engine.successfulTriggers}次"
+            engine.phase == HeartRateLoopPhase.ERROR -> if(engine.stopConfirmed)"异常结束 · 设备已停止" else "异常结束 · 停止未确认"
+            active.closed -> "已结束 · 参数触发 ${engine.triggerCount}次"
             baselineProgress!=null -> "基线${if(baselineProgress.paused) "暂停" else "采集中"} · 还需 ${baselineProgress.remainingSeconds} 秒"
-            else -> "剩余 ${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')} · ${engine.successfulTriggers}次"
+            else -> "剩余 ${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')} · 参数触发 ${engine.triggerCount}次"
         }
-        logText.text = "基线 ${format(engine.baseline)} bpm · RMSSD $rmssd\n触发请求 ${engine.triggerCount} 次 / 成功 ${engine.successfulTriggers} 次\n" +
+        logText.text = "基线 ${format(engine.baseline)} bpm · RMSSD $rmssd\n参数触发 ${engine.triggerCount} 次 / 参数已回读次数 ${engine.successfulTriggers} 次（参数更新，非实际输出次数）\n" +
             engine.detail + "\n" + (sample?.qualityIssue ?: "心率质控通过") + "\n" +
             (sample?.rmssdStatus ?: "RMSSD可用") + "\n" + recentEvents.joinToString("\n") +
             (lastFile?.let { "\n完整记录 ${it.name}" } ?: "")
@@ -1017,13 +1155,9 @@ class HeartRateLoopFragment : Fragment() {
         if (view != null && ::summary.isInitialized) summary.text = value
         context?.let { Toast.makeText(it, value, Toast.LENGTH_LONG).show() }
     }
-    override fun onPause() {
-        startup?.cancel()
-        session?.stop()
-        super.onPause()
-    }
     override fun onDestroyView() {
-        session?.stop()
+        exitDialog?.dismiss()
+        exitDialog = null
         if (session == null || session?.closed == true) controlScope.cancel()
         super.onDestroyView()
     }

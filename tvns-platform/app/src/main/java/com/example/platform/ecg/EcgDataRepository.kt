@@ -17,6 +17,7 @@ class EcgDataRepository private constructor() {
         private const val TAG = "EcgDataRepository"
         private const val VOLTAGE_SCALE = 6727.4
         private const val SAMPLE_RATE = 200 // 200Hz
+        const val FEEDBACK_WINDOW_SECONDS = 60
     }
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -32,6 +33,7 @@ class EcgDataRepository private constructor() {
     // --- 状态控制 ---
     @Volatile private var currentMode = AppMode.IDLE
     private var currentStrategy = InterventionStrategy.NONE
+    private var baselineWindowSeconds = 300
 
     // 洗脱期控制 (用于预测模式)
     private var washoutEndTime: Long = 0
@@ -76,10 +78,11 @@ class EcgDataRepository private constructor() {
     /**
      * 切换模式
      */
-    fun switchMode(mode: AppMode, strategy: InterventionStrategy = InterventionStrategy.NONE) {
+    fun switchMode(mode: AppMode, strategy: InterventionStrategy = InterventionStrategy.NONE, baselineSeconds: Int = 300) {
         synchronized(this) {
             this.currentMode = mode
             this.currentStrategy = strategy
+            baselineWindowSeconds = baselineSeconds.coerceAtLeast(30)
 
             // 模式切换时清理部分状态
             if (mode == AppMode.BASE) {
@@ -120,11 +123,11 @@ class EcgDataRepository private constructor() {
     /**
      * 结束基线采集并获取结果
      */
-    fun finishBaselineAndGetResult(): Double {
+    fun finishBaselineAndGetResult(preserveBuffer: Boolean = false): Double {
         if (baselineRmssdList.isEmpty()) return 0.0
         val avgRmssd = baselineRmssdList.average()
         Log.i(TAG, "基线采集结束，平均 RMSSD: $avgRmssd")
-        switchMode(AppMode.IDLE)
+        if (!preserveBuffer) switchMode(AppMode.IDLE)
         return avgRmssd
     }
 
@@ -252,10 +255,10 @@ class EcgDataRepository private constructor() {
     }
 
     /**
-     * 基线模式：使用 5min 滑动窗口计算 RMSSD 并存入列表，供最后求平均
+     * 基线模式：按调用方指定窗口计算 RMSSD，默认保留原有 5 分钟窗口
      */
     private suspend fun calculateForBase(buffer: DoubleArray) {
-        val winSize5min = 5 * 60 * SAMPLE_RATE
+        val winSize5min = baselineWindowSeconds * SAMPLE_RATE
         if (buffer.size < winSize5min) return
 
         val data5min = buffer.takeLast(winSize5min).toDoubleArray()
@@ -270,10 +273,11 @@ class EcgDataRepository private constructor() {
     }
 
     /**
-     * 干预模式：所有 RMSSD 统一使用 5min 窗口
+     * 干预模式：RMSSD 使用 60 秒窗口，频域指标使用 5 分钟窗口
      */
     private suspend fun calculateForTvns(buffer: DoubleArray) {
         val winSize30s = 30 * SAMPLE_RATE
+        val rmssdWindow = FEEDBACK_WINDOW_SECONDS * SAMPLE_RATE
         val winSize5min = 5 * 60 * SAMPLE_RATE
 
         // 1. 心率 (30s 窗口，快速响应)
@@ -283,10 +287,10 @@ class EcgDataRepository private constructor() {
             hr = EcgProcessor.calculateHeartRate(data)
         }
 
-        // 2. RMSSD (5min 窗口，统一标准)
+        // RMSSD 使用 60 秒滚动窗口；频域指标仍需 5 分钟。
         var uiRmssd = 0.0
-        if (buffer.size >= winSize5min) {
-            val data = removeDcAndScale(buffer.takeLast(winSize5min).toDoubleArray())
+        if (buffer.size >= rmssdWindow) {
+            val data = removeDcAndScale(buffer.takeLast(rmssdWindow).toDoubleArray())
             uiRmssd = EcgProcessor.calculateRMSSD(data)
         }
 
@@ -302,7 +306,7 @@ class EcgDataRepository private constructor() {
             ratio = freqMetrics.lfHfRatio ?: 0.0
         }
 
-        // 4. 策略专用计算 (Feedback Value，统一 5min)
+        // 4. 策略专用计算 (Feedback Value，与当前 RMSSD 窗口一致)
         var feedbackValue = 0.0
         var isValid = uiRmssd.isFinite() && uiRmssd > 0
 
@@ -417,7 +421,7 @@ class EcgDataRepository private constructor() {
         val resampledMv = wristbandResampler.process(algorithmInputMv)
         val integrityIssue=wristIntegrity.accept(samplesMv)
         // Reuse the real-time HR estimator for acquisition feedback in every page.
-        // RMSSD strategy decisions below still use their original five-minute pipeline.
+        // RMSSD 策略使用独立的滚动窗口计算。
         val liveResult=triggerAnalyzer.accept(resampledMv,android.os.SystemClock.elapsedRealtime(),integrityIssue)
         if(liveResult!=null)_triggerFlow.value=liveResult
         if (currentMode == AppMode.HEART_RATE_TRIGGER) {

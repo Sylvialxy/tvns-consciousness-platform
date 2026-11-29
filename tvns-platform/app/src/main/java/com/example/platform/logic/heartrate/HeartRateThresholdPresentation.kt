@@ -28,7 +28,7 @@ internal object HeartRateThresholdPresentation {
         var accent = "#2563EB"
         val status = when (engine.phase) {
             HeartRateLoopPhase.IDLE -> if(updating) "等待腕表心率" else "开始闭环后建立触发阈值"
-            HeartRateLoopPhase.PREPARING -> "正在启动 A 模式"
+            HeartRateLoopPhase.PREPARING -> "写入 A 参数并启动疗程"
             HeartRateLoopPhase.BASELINE -> "${if(updating) "基线采集暂停" else "基线采集中"} · 还需 ${progress!!.remainingSeconds} 秒有效数据"
             HeartRateLoopPhase.ARMED -> when {
                 updating -> "请保持静止，心率稳定后继续"
@@ -40,9 +40,9 @@ internal object HeartRateThresholdPresentation {
                         (if(engine.config.windowVoting) " 次" else " 秒") + " · 确认中"
                 }
             }
-            HeartRateLoopPhase.STARTING -> { accent = "#D97706"; "已满足条件 · 正在启动 B" }
-            HeartRateLoopPhase.STIMULATING -> { accent = "#7C3AED"; "已触发 B · 剩余 $remaining 秒" }
-            HeartRateLoopPhase.RETURNING -> "正在恢复 A 模式"
+            HeartRateLoopPhase.STARTING -> { accent = "#D97706"; "已满足条件 · 正在写入 B 参数" }
+            HeartRateLoopPhase.STIMULATING -> { accent = "#7C3AED"; "B 参数已回读 · 剩余 $remaining 秒" }
+            HeartRateLoopPhase.RETURNING -> "正在写回 A 参数"
             HeartRateLoopPhase.COOLDOWN -> "再触发锁定中 · 剩余 $remaining 秒"
             HeartRateLoopPhase.RECOVERY -> "等待心率恢复后再次触发"
             HeartRateLoopPhase.MANUAL -> "手动控制中 · 自动触发暂停"

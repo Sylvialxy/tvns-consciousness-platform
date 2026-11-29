@@ -40,19 +40,17 @@ class NaviFragment : Fragment() {
     }
 
     private fun initEvent(view: View) {
-        // 跳转到设备界面
-        view.findViewById<MaterialCardView>(R.id.device_layout).setOnClickListener {
-            mainActivity.showDeviceFragment()
-        }
-
+        val guide=view.findViewById<android.widget.TextView>(R.id.home_guide_steps)
+        val text=android.text.SpannableString(guide.text)
+        val start=text.indexOf("连接设备")
+        if(start>=0)text.setSpan(object:android.text.style.ClickableSpan() {
+            override fun onClick(widget:View) { mainActivity.showDeviceFragment() }
+            override fun updateDrawState(ds:android.text.TextPaint) { ds.color=android.graphics.Color.parseColor("#1D4ED8");ds.isUnderlineText=true }
+        },start,start+4,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        guide.text=text;guide.movementMethod=android.text.method.LinkMovementMethod.getInstance()
         // 跳转到设置界面
         view.findViewById<MaterialCardView>(R.id.preset_layout).setOnClickListener {
             mainActivity.showPresetFragment()
-        }
-
-        // 跳转到基线采集界面
-        view.findViewById<MaterialCardView>(R.id.baseline_card).setOnClickListener {
-            mainActivity.onModeChanged(AppMode.BASE)
         }
 
         // 跳转到干预会话界面
@@ -65,9 +63,13 @@ class NaviFragment : Fragment() {
             mainActivity.onModeChanged(AppMode.HRVB)
         }
 
-        // 跳转到tVNS实验界面
+        // 主要入口：直接进入心率反馈闭环
         view.findViewById<MaterialCardView>(R.id.experiment_card).setOnClickListener {
-            mainActivity.showExperimentSelection()
+            mainActivity.onModeChanged(AppMode.HEART_RATE_TRIGGER)
+        }
+
+        view.findViewById<MaterialCardView>(R.id.rmssd_card).setOnClickListener {
+            mainActivity.onModeChanged(AppMode.EXPERIMENT)
         }
 
         view.findViewById<MaterialCardView>(R.id.records_card).setOnClickListener {

@@ -65,6 +65,9 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         private set
     var endReason = ""
         private set
+    val stopReason: String get() = failure ?: endReason.ifEmpty { "闭环已结束" }
+    var stopConfirmed = false
+        private set
     private var endedAtMs: Long? = null
     fun remainingSeconds(nowMs: Long): Long = if (totalDeadlineMs == 0L) config.totalSeconds.toLong()
         else ((totalDeadlineMs - (endedAtMs ?: nowMs)).coerceAtLeast(0) + 999) / 1000
@@ -89,7 +92,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         check(phase in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED, HeartRateLoopPhase.ERROR))
         phase = if (config.continuousBase) HeartRateLoopPhase.PREPARING else HeartRateLoopPhase.BASELINE
         baseline = null; baselineProgressSeconds = 0; sustainedSeconds = 0; triggerCount = 0
-        successfulTriggers = 0; endReason = ""; endedAtMs = null
+        successfulTriggers = 0; endReason = ""; endedAtMs = null;stopConfirmed=false
         totalDeadlineMs = if (config.continuousBase) 0L else nowMs + config.totalSeconds * 1000L
         baselineValues.clear(); lastBaselineGoodAt = null; baselineValidMs = 0; aboveSince = null; recoveredSince = null
         votes.clear()
@@ -100,6 +103,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
     }
 
     fun baseConfirmed(nowMs: Long) {
+        if(phase in setOf(HeartRateLoopPhase.PREPARING,HeartRateLoopPhase.RETURNING))stopConfirmed=false
         when (phase) {
             HeartRateLoopPhase.PREPARING -> {
                 totalDeadlineMs = nowMs + config.totalSeconds * 1000L
@@ -248,6 +252,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
 
     fun started(nowMs: Long) {
         if (phase != HeartRateLoopPhase.STARTING) return
+        stopConfirmed=false
         successfulTriggers++
         phase = HeartRateLoopPhase.STIMULATING
         deadlineMs = nowMs + config.stimulationSeconds * 1000L
@@ -255,6 +260,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
     }
     fun stopped(nowMs: Long) {
         if (phase != HeartRateLoopPhase.STOPPING) return
+        stopConfirmed=true
         if (stoppingSession || failure != null) endedAtMs = nowMs
         phase = when { failure != null -> HeartRateLoopPhase.ERROR
             stoppingSession -> HeartRateLoopPhase.STOPPED
@@ -267,6 +273,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
 
     fun stop(nowMs: Long, reason: String = "手动结束"): List<HeartRateLoopAction> {
         if (phase in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED)) return emptyList()
+        stopConfirmed=false
         stoppingSession = true
         endReason = reason
         if (phase == HeartRateLoopPhase.STOPPING) return emptyList()
@@ -275,6 +282,8 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         return listOf(HeartRateLoopAction.STOP)
     }
     fun fault(reason: String, nowMs: Long): List<HeartRateLoopAction> {
+        stopConfirmed=false
+        endReason=reason
         if (phase == HeartRateLoopPhase.STOPPING) { failure = reason; return emptyList() }
         failure = reason; phase = HeartRateLoopPhase.STOPPING
         deadlineMs = nowMs + 15000
@@ -282,8 +291,14 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         return listOf(HeartRateLoopAction.STOP)
     }
     fun stopFailed(reason: String) {
+        stopConfirmed=false
         phase = HeartRateLoopPhase.ERROR
         detail = "停止未确认，设备状态未知：$reason"
+    }
+    fun confirmStopRetry() {
+        check(phase==HeartRateLoopPhase.ERROR)
+        stopConfirmed=true
+        detail="$stopReason，重试后设备已确认停止"
     }
     fun manualMode(modeId: Int) {
         phase = HeartRateLoopPhase.MANUAL

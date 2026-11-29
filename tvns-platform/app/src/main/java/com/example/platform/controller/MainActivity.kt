@@ -8,6 +8,17 @@ import android.bluetooth.BluetoothGatt
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import androidx.fragment.app.DialogFragment
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.FloatingActionButton
+import kotlin.math.abs
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -44,7 +55,6 @@ import java.time.ZoneId
 @SuppressLint("MissingPermission")
 class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.BluetoothListener, WristbandCallback {
     // 管理各个页面
-    private val deviceFragment = DeviceFragment()
     private val presetFragment = PresetFragment()
 
     private val naviFragment = NaviFragment()
@@ -110,6 +120,9 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
             initView()
         }
         initToolbar()
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { requestPageExit() }
+        })
 
         // 蓝牙模块
         bleClient = BleClient(this)
@@ -131,6 +144,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         // VM
         deviceViewModel = ViewModelProvider(this)[DeviceViewModel::class.java]
         mainViewModel = ViewModelProvider(this)[MainViewModel::class.java]
+        initDeviceFloatingEntry()
 
         mainViewModel.interventionManager = InterventionManager(tvnsController, scope = lifecycleScope,ecgRepository = mainViewModel.repository)
         lifecycleScope.launch {
@@ -165,10 +179,19 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         updateNavigationIcon()
 
         toolbar.setNavigationOnClickListener {
-            if (supportFragmentManager.backStackEntryCount > 0) {
-                supportFragmentManager.popBackStack()
+            requestPageExit()
+        }
+    }
+
+    private fun requestPageExit() {
+        val current = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        val leave = {
+            if (!supportFragmentManager.isStateSaved) {
+                if (supportFragmentManager.backStackEntryCount > 0) supportFragmentManager.popBackStack()
+                else finish()
             }
         }
+        if (current is HeartRateLoopFragment) current.requestExitAfterStop(leave) else leave()
     }
 
     // --- Fragment 管理 ---
@@ -181,8 +204,104 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                 .commit()
     }
 
-    fun showDeviceFragment() {
-        loadFragment(deviceFragment)
+    fun showDeviceFragment(selectedTab:Int?=null) {
+        // A separate window leaves the experiment view, lifecycle and repository mode intact.
+        if (supportFragmentManager.isStateSaved) return
+        val existing=supportFragmentManager.findFragmentByTag("device_management_overlay") as? DeviceManagementDialog
+        if(existing!=null) { selectedTab?.let { existing.selectTab(it) };return }
+        DeviceManagementDialog().apply {
+            arguments=Bundle().apply { putInt("tab",selectedTab ?: getSharedPreferences("device_floating_entry",MODE_PRIVATE).getInt("tab",0)) }
+        }.showNow(supportFragmentManager, "device_management_overlay")
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun initDeviceFloatingEntry() {
+        val button = findViewById<MaterialButton>(R.id.device_floating_entry)
+        val bounds = findViewById<View>(R.id.device_floating_bounds)
+        val preferences = getSharedPreferences("device_floating_entry", MODE_PRIVATE)
+        val migrated=preferences.getBoolean("labelled_position",false)
+        var fractionX = if(migrated)preferences.getFloat("x",1f).coerceIn(0f,1f) else 1f
+        // Start below the toolbar, away from the lower experiment stop controls.
+        // Explicitly dragged positions remain unchanged across launches.
+        var fractionY = if(migrated)preferences.getFloat("y",0f).coerceIn(0f,1f) else 0f
+        if(!migrated)preferences.edit().putBoolean("labelled_position",true).putFloat("x",1f).putFloat("y",0f).apply()
+        val padding = 12 * resources.displayMetrics.density
+        fun maxX() = (bounds.width - button.width - padding).coerceAtLeast(padding)
+        fun maxY() = (bounds.height - button.height - padding - 96*resources.displayMetrics.density).coerceAtLeast(padding)
+        fun placeButton() {
+            button.x = padding + fractionX * (maxX() - padding)
+            button.y = padding + fractionY * (maxY() - padding)
+        }
+        bounds.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            placeButton()
+        }
+        button.post { placeButton() }
+        button.setOnClickListener { showDeviceFragment() }
+        fun updateConnectionIndicator() {
+            val wristbandConnected = deviceViewModel.device1Connected.value == true
+            val stimulatorConnected = deviceViewModel.device2Connected.value == true
+            val connectedCount = (if (wristbandConnected) 1 else 0) +
+                (if (stimulatorConnected) 1 else 0)
+            // Connection indication only: it neither changes mode nor implies collection/readiness.
+            val color = when (connectedCount) {
+                2 -> "#0F766E"
+                1 -> "#B45309"
+                else -> "#475569"
+            }
+            button.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                android.graphics.Color.parseColor(color))
+            button.text="设备 · $connectedCount/2"
+            val status = "设备连接 $connectedCount/2，腕带${if (wristbandConnected) "已连接" else "未连接"}，" +
+                "刺激器${if (stimulatorConnected) "已连接" else "未连接"}"
+            button.contentDescription = "设备管理，$status，按住可拖动"
+            androidx.appcompat.widget.TooltipCompat.setTooltipText(button, status)
+        }
+        deviceViewModel.device1Connected.observe(this) { updateConnectionIndicator() }
+        deviceViewModel.device2Connected.observe(this) { updateConnectionIndicator() }
+        updateConnectionIndicator()
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var startX = 0f
+        var startY = 0f
+        var dragging = false
+        button.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = button.x
+                    startY = button.y
+                    dragging = false
+                    button.isPressed = true
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (abs(dx) > slop || abs(dy) > slop) dragging = true
+                    if (dragging) {
+                        button.isPressed = false
+                        button.x = (startX + dx).coerceIn(padding, maxX())
+                        button.y = (startY + dy).coerceIn(padding, maxY())
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    button.isPressed = false
+                    if (dragging) {
+                        fractionX = if(button.x+button.width/2f < bounds.width/2f)0f else 1f
+                        fractionY = if (maxY() > padding) (button.y - padding) / (maxY() - padding) else 0f
+                        preferences.edit().putFloat("x", fractionX).putFloat("y", fractionY).apply()
+                        placeButton()
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        button.performClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     fun showPresetFragment() {
@@ -253,7 +372,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     fun connectVNSDevice() {
         if (bluetoothClient.isReady) {
-            com.example.platform.sj01.Sj01Panel.show(this, tvnsController)
+            showDeviceFragment(1)
             return
         }
         bluetoothClient.searchDevice(this)
@@ -424,7 +543,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         deviceViewModel.setDevice2Connected(isSuccess)
         if (isSuccess) {
             tvnsController.refresh()
-            com.example.platform.sj01.Sj01Panel.show(this, tvnsController)
+            showDeviceFragment(1)
         } else {
             tvnsController.disconnected()
         }
@@ -496,4 +615,43 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         super.onDestroy()
     }
 
+}
+
+
+/** Hosts the existing device controls without replacing or pausing the experiment fragment. */
+class DeviceManagementDialog : DialogFragment() {
+    private var content:com.example.platform.ui.widgets.UnifiedDeviceContent?=null
+    override fun onCreateView(
+        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
+    ): View {
+        return com.example.platform.ui.widgets.UnifiedDeviceContent(requireActivity() as MainActivity,
+            savedInstanceState?.getInt("tab") ?: arguments?.getInt("tab") ?: 0) { dismiss() }
+            .also { content=it }.view
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        childFragmentManager.fragments.forEach { childFragmentManager.beginTransaction().remove(it).commitNow() }
+    }
+
+    fun selectTab(index:Int) { arguments?.putInt("tab",index);content?.selectTab(index) }
+    override fun onSaveInstanceState(outState:Bundle) {
+        outState.putInt("tab",content?.selectedTab ?: arguments?.getInt("tab") ?: 0)
+        super.onSaveInstanceState(outState)
+    }
+    override fun onDestroyView() { content?.dispose();content=null;super.onDestroyView() }
+
+    override fun onStart() {
+        super.onStart()
+        val metrics = resources.displayMetrics
+        dialog?.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor("#F8FAFC"));cornerRadius=18*metrics.density
+        })
+        dialog?.window?.setLayout((metrics.widthPixels * 0.94f).toInt().coerceAtMost((620*metrics.density).toInt()),
+            (metrics.heightPixels * 0.88f).toInt().coerceAtMost((600*metrics.density).toInt()))
+        // The embedded page's legacy return action pops a back stack. In this host it closes only
+        // the dialog; it must never pop the activity's experiment session.
+        childFragmentManager.findFragmentById(R.id.fragment_container)?.view
+            ?.findViewById<View>(R.id.btn_return)?.setOnClickListener { dismiss() }
+    }
 }

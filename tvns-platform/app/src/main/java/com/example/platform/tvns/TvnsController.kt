@@ -19,6 +19,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     private var selectedId: Int? = null
     private var lastParam: StimParam? = null
     private var loopOwner: Any? = null
+    val isLoopOwned get() = loopOwner != null
+    private val parameterSessions = mutableSetOf<Any>()
     val message = MutableStateFlow("SJ01 设备状态未知")
     val status = bluetoothClient.statusFlow
     val heartbeat = MutableStateFlow(Sj01HeartbeatStatus())
@@ -27,6 +29,71 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     val connectionIssue get() = bluetoothClient.lastConnectionIssue
     var confirmed25LevelFirmware = false
     val maximumLevel get() = if (confirmed25LevelFirmware) 25 else 20
+    private var lastTimeSync: String? = null
+
+    private fun requireEditable() {
+        check(bluetoothClient.isReady && loopOwner==null) { "设备未就绪或正在闭环中，不能修改设备模式" }
+    }
+    suspend fun deviceSnapshot():DeviceSnapshot = mutex.withLock {
+        check(bluetoothClient.isReady) { "刺激设备未连接" }
+        val state=readStatus()
+        val sn=request(0x57,byteArrayOf(0))
+        val serial=if(sn.size>=2 && sn[0].toInt()==0 && sn[1].toInt()==0)
+            sn.drop(2).toByteArray().toString(Charsets.US_ASCII).ifEmpty { null } else null
+        val adc=request(0x56,byteArrayOf(0),7)
+        fun u(i:Int)=adc[i].toInt() and 255
+        val valid=u(0)==0 && u(2) in listOf(1,3)
+        DeviceSnapshot(state,serial,if(valid)u(3)*256+u(4) else null,if(valid)u(5)*256+u(6) else null,
+            u(2).takeIf { it in 0..4 },u(1).takeIf { it in 0..1 }?.let { it==1 },System.currentTimeMillis(),lastTimeSync)
+    }
+    suspend fun setSamplingFilterConfirmed(enabled:Boolean) = mutex.withLock {
+        requireEditable()
+        val reply=request(0x56,byteArrayOf(1,if(enabled)1 else 0),7)
+        check(reply[0].toInt() in listOf(0,2) && reply[1].toInt()==if(enabled)1 else 0) { "滤波设置未确认" }
+    }
+    suspend fun syncDeviceTimeConfirmed():String = mutex.withLock {
+        requireEditable()
+        val calendar=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+        val keys=listOf(java.util.Calendar.SECOND,java.util.Calendar.MINUTE,java.util.Calendar.HOUR_OF_DAY,
+            java.util.Calendar.DAY_OF_MONTH,java.util.Calendar.MONTH,java.util.Calendar.DAY_OF_WEEK,java.util.Calendar.YEAR)
+        fun bcd(v:Int)=((v/10)*16+v%10).toByte()
+        val payload=keys.mapIndexed { i,k -> var v=calendar.get(k);if(i==4)v++;if(i==5)v--;if(i==6)v%=100;bcd(v) }.toByteArray()
+        val start=android.os.SystemClock.elapsedRealtime()
+        val reply=suspendCancellableCoroutine<ByteArray> { continuation ->
+            bluetoothClient.requestResponse(0x0F,payload,0x09,7).whenComplete { value,error ->
+                if(continuation.isActive) { if(error!=null)continuation.resumeWithException(error) else continuation.resume(value) }
+            }
+        }
+        fun decode(i:Int):Int { val v=reply[i].toInt() and 255;require((v and 15)<=9 && (v shr 4)<=9);return (v shr 4)*10+(v and 15) }
+        val actual=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Shanghai")).apply {
+            isLenient=false;clear();set(2000+decode(6),decode(4)-1,decode(3),decode(2),decode(1),decode(0))
+        }
+        val expected=calendar.timeInMillis+(android.os.SystemClock.elapsedRealtime()-start)
+        check(kotlin.math.abs(actual.timeInMillis-expected)<=2000 && actual.get(java.util.Calendar.DAY_OF_WEEK)-1==decode(5)) { "设备校时回读不一致" }
+        val formatter=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.CHINA).apply { timeZone=java.util.TimeZone.getTimeZone("Asia/Shanghai") }
+        formatter.format(actual.time).also { lastTimeSync="$it 北京时间（校时确认）" }
+    }
+    suspend fun createDeviceMode(template:Sj01Mode):Int = mutex.withLock {
+        requireEditable();check(readStatus().state==TherapyState.IDLE) { "请先停止疗程" }
+        check(modes().size<8) { "设备最多保存8个模式" }
+        Sj01ModeValidation.validate(template.parameters,template.durationMinutes)
+        val json=JSONObject()
+        template.parameters.forEach { (k,v)->json.put(k,if(v==v.toLong().toDouble())v.toLong() else v) }
+        json.put("dur",template.durationMinutes)
+        val data=json.toString().toByteArray(Charsets.UTF_8);require(data.size<=176)
+        val reply=request(0x36,data,2);check(reply[0].toInt()==0) { "新增模式被拒绝：${reply[0]}" }
+        val id=reply[1].toInt() and 255
+        val read=modes().firstOrNull { it.id==id } ?: error("新增后未读到模式，请刷新，勿重复新增")
+        check(read.durationMinutes==template.durationMinutes && template.parameters.all { (k,v)->kotlin.math.abs((read.parameters[k]?:0.0)-v)<0.00001 }) { "新增后参数回读不一致" }
+        id
+    }
+    suspend fun deleteDeviceMode(id:Int) = mutex.withLock {
+        requireEditable();check(readStatus().state==TherapyState.IDLE) { "请先停止疗程" }
+        val before=modes();require(before.size>1 && before.any { it.id==id }) { "至少保留一个模式" }
+        result(0x37,byteArrayOf(id.toByte()),1)
+        check(modes().none { it.id==id }) { "删除后回读未确认" }
+        readStatus();Unit
+    }
 
     init {
         scope.launch {
@@ -234,6 +301,32 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         selectedId = id
     }
     fun refresh() = operation("读取状态") { readStatus() }
+    /** Await persistence and readback; callers may refresh their lists only after this returns. */
+    suspend fun editDeviceModeConfirmed(mode:Sj01Mode, changes:Map<String,Double>, duration:Int,
+        start:Boolean=false):Sj01Mode {
+        val expected=generation
+        return mutex.withLock {
+            fun valid() {
+                check(expected==generation && bluetoothClient.isReady && loopOwner==null) { "编辑已取消，或设备正由闭环使用" }
+            }
+            valid()
+            check(readStatus().state==TherapyState.IDLE) { "请先停止疗程，再编辑设备模式" };valid()
+            val fresh=modes().firstOrNull { it.id==mode.id } ?: error("模式已不存在，请刷新列表")
+            valid()
+            check(fresh==mode) { "设备模式已变化，请刷新列表后重新编辑" }
+            saveValues(mode.id,fresh.parameters+changes,duration);valid()
+            val actual=modes().first { it.id==mode.id };valid()
+            if(start) {
+                result(0x13,byteArrayOf(mode.id.toByte()),2);valid()
+                result(0x11,Sj01Protocol.intensity(0),2);valid()
+                result(0x12,Sj01Protocol.control(true,mode.id),12);valid()
+                val state=readStatus();valid()
+                check(state.state==TherapyState.RUNNING && state.modeId==mode.id && state.intensity==0) { "模式已保存，但零档启动未确认" }
+            }
+            message.value="模式 ${mode.id} 已保存并回读"+if(start) "，0档运行" else ""
+            actual
+        }
+    }
     fun editDeviceMode(mode: Sj01Mode, changes: Map<String, Double>, duration: Int, start: Boolean, intensity: Int) {
         val expected = generation
         operation(if (start) "保存并启动" else "保存模式") {
@@ -261,6 +354,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         save(param.copy(), modeId)
     }
     fun disconnected() {
+        lastTimeSync=null;parameterSessions.clear()
         generation++; selectedId = null; lastParam = null; confirmed25LevelFirmware = false
         heartbeat.value = heartbeat.value.copy(error = bluetoothClient.lastConnectionIssue)
     }
@@ -306,6 +400,40 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         }
     }
     fun cancelLoopStart(lease: LoopLease) { if (loopOwner === lease.token) generation++ }
+    /** Persist/read back wave parameters in the same slot without restarting an active therapy. */
+    suspend fun applyLoopParametersConfirmed(lease: LoopLease, parameters: Sj01Mode, durationMinutes: Int,
+        beforeUpdate: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, latestLevel: () -> Int) {
+        val expected=generation
+        mutex.withLock {
+            fun valid() { check(expected==generation && loopOwner===lease.token && bluetoothClient.isReady) { "参数更新已取消或连接失效" } }
+            valid()
+            val first=lease.token !in parameterSessions
+            try {
+                Sj01ModeValidation.validate(parameters.parameters,durationMinutes)
+                if(!first) {
+                    val current=modes().first { it.id==lease.modeId };valid()
+                    require(current.flags==parameters.flags) { "运行中 A/B 的门控与 SHAM 标志必须一致" }
+                }
+                val endpoint=object:com.example.platform.logic.heartrate.LoopParameterUpdate.Endpoint {
+                    override suspend fun state()=readStatus()
+                    override suspend fun save() {
+                        trace("PARAMETER_REQUEST slot=${lease.modeId} source=${parameters.id}")
+                        saveValues(lease.modeId,parameters.parameters,durationMinutes)
+                        trace("PARAMETER_READBACK slot=${lease.modeId}; waveform_effect_unverified")
+                    }
+                    override suspend fun select(id:Int) { result(0x13,byteArrayOf(id.toByte()),2) }
+                    override suspend fun level(value:Int) { result(0x11,Sj01Protocol.intensity(value),2) }
+                    override suspend fun start(id:Int) { result(0x12,Sj01Protocol.control(true,id),12) }
+                }
+                com.example.platform.logic.heartrate.LoopParameterUpdate.execute(endpoint,lease.modeId,first,maximumLevel,::valid,beforeUpdate,latestLevel)
+                parameterSessions.add(lease.token)
+            } catch(error:Exception) {
+                trace("PARAMETER_FAILED ${error.message}")
+                if(loopOwner===lease.token)runCatching { stopLocked() }.onFailure { trace("PARAMETER_STOP_UNCONFIRMED ${it.message}") }
+                throw error
+            }
+        }
+    }
     /** Firmware requires stopping before selecting a different saved mode. */
     suspend fun applyStrategyConfirmed(lease: LoopLease, param: StimParam) {
         val expected=generation
@@ -393,6 +521,6 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
             stopLocked()
         }
     }
-    fun releaseLoop(lease: LoopLease) { if (loopOwner === lease.token) loopOwner = null }
+    fun releaseLoop(lease: LoopLease) { parameterSessions.remove(lease.token); if (loopOwner === lease.token) loopOwner = null }
     fun destroy() { generation++; scope.cancel() }
 }

@@ -59,25 +59,23 @@ class InterventionManager(private val tvnsController: TvnsController,
                 acquired=tvnsController.acquireLoop();lease=acquired
                 var baseline=0.0
                 if(config is InterventionConfig.Threshold) {
-                    baseline=ecgRepository.finishBaselineAndGetResult()
                     if(baseline<=0) {
-                        ecgRepository.clearData();ecgRepository.switchMode(AppMode.BASE)
-                        val begin=android.os.SystemClock.elapsedRealtime()
+                        ecgRepository.clearData();ecgRepository.switchMode(AppMode.BASE, baselineSeconds=EcgDataRepository.FEEDBACK_WINDOW_SECONDS)
                         while(baseline<=0) {
                             delay(1000)
                             check(tvnsController.status.value!=null) { "设备连接已失效" }
-                            val seconds=((android.os.SystemClock.elapsedRealtime()-begin)/1000).toInt()
                             val buffered=ecgRepository.bufferedWindowSeconds
-                            presentation.value="基线：已等待${seconds}秒 · 心电窗口${buffered}/300秒 · ${if(buffered<300) "还需缓存${300-buffered}秒" else "正在确认有效RMSSD"}"
-                            if(seconds>=300 && ecgRepository.metricsFlow.value.rmssd>0 && android.os.SystemClock.elapsedRealtime()-ecgRepository.metricsFlow.value.calculatedAtMs in 0..3000)
-                                baseline=ecgRepository.finishBaselineAndGetResult()
+                            val window=EcgDataRepository.FEEDBACK_WINDOW_SECONDS
+                            presentation.value=if(buffered<window) "采集基线 · 剩余${window-buffered}秒" else "基线窗口已满 · 正在确认有效RMSSD"
+                            if(buffered>=window && ecgRepository.metricsFlow.value.rmssd>0 && android.os.SystemClock.elapsedRealtime()-ecgRepository.metricsFlow.value.calculatedAtMs in 0..3000)
+                                baseline=ecgRepository.finishBaselineAndGetResult(preserveBuffer=true)
                         }
                     }
                     baselineRmssd.value=baseline
                     event("基线已确认：%.2f ms · 阈值 %.2f ms".format(baseline,baseline*1.2))
                 }
                 val strategy=when(config) { is InterventionConfig.Fixed -> InterventionStrategy.FIXED; is InterventionConfig.Threshold -> InterventionStrategy.THRESHOLD;else -> InterventionStrategy.TREND }
-                ecgRepository.clearData()
+                if(config !is InterventionConfig.Threshold) ecgRepository.clearData()
                 ecgRepository.switchMode(AppMode.tVNS,strategy)
                 suspend fun apply(index:Int) {
                     event("正在应用${if(index==0) "固定/增强" else "维持"}参数 · 等待设备回读")
@@ -103,7 +101,7 @@ class InterventionManager(private val tvnsController: TvnsController,
                     this@InterventionManager.intensity=state.intensity
                     val metric=ecgRepository.metricsFlow.value
                     val remaining=(end-now+999)/1000
-                    presentation.value="${if(maintenance) "维持型" else if(config is InterventionConfig.Fixed) "固定参数" else "增强型"}运行 · 剩余${remaining/60}:${(remaining%60).toString().padStart(2,'0')} · RMSSD ${if(metric.rmssd>0) "%.1f ms".format(metric.rmssd) else "等待有效5分钟窗口"}"
+                    presentation.value="${if(maintenance) "维持型" else if(config is InterventionConfig.Fixed) "固定参数" else "增强型"}运行 · 剩余${remaining/60}:${(remaining%60).toString().padStart(2,'0')} · RMSSD ${if(metric.rmssd>0) "%.1f ms".format(metric.rmssd) else "等待有效60秒窗口"}"
                     if(metric===lastMetric)continue
                     lastMetric=metric
                     val value=metric.strategyFeedbackValue
