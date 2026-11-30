@@ -256,14 +256,17 @@ class HeartRateLoopFragment : Fragment() {
     fun requestExitAfterStop(onStopped: () -> Unit) {
         if (exitPending || exitDialog?.isShowing == true) return
         val active = session
-        if (!starting && (active == null ||
-                (active.closed && active.engine.phase == HeartRateLoopPhase.STOPPED))) {
+        val deviceState = activityController.status.value?.state
+        // A confirmed terminal stop also permits leaving after an error or BLE disconnect.
+        val alreadyStopped = active?.closed == true && active.engine.stopConfirmed &&
+            (deviceState == null || deviceState == TherapyState.IDLE)
+        if (!starting && (active == null || alreadyStopped)) {
             onStopped(); return
         }
         exitDialog = android.app.AlertDialog.Builder(requireContext())
             .setTitle("结束并退出实验？")
             .setMessage("离开将结束本次闭环并停止刺激，等待设备确认停止后退出。")
-            .setNegativeButton("留在实验", null)
+            .setNegativeButton("取消", null)
             .setPositiveButton("结束并退出") { _, _ ->
                 exitPending = true
                 val startupJob = startup
@@ -288,7 +291,16 @@ class HeartRateLoopFragment : Fragment() {
                         if (error !is CancellationException) showError("停止未确认：${error.message}")
                     } finally { exitPending = false }
                 }
-            }.show()
+            }.show().apply {
+                // The app theme uses white primary text; explicitly contrast dialog actions.
+                tintDialogButtons(this)
+                getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.apply {
+                    setTextColor(android.graphics.Color.parseColor("#BE123C"))
+                    minHeight = 48.dp()
+                }
+                getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.minHeight = 48.dp()
+                setOnDismissListener { exitDialog = null }
+            }
     }
 
     fun requestStop() {

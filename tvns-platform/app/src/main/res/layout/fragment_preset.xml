@@ -109,14 +109,14 @@
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="RMSSD阈值" />
+                        android:text="阈值法" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_trend"
                         style="@style/CustomChoiceChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="RMSSD趋势" />
+                        android:text="趋势法" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_bayes"

@@ -7,8 +7,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /** Complete SJ01 transactions are serialized across UI and feedback callers. */
 class TvnsController(private val bluetoothClient: BluetoothClient, private val isDeviceConnected: () -> Boolean) {
@@ -34,7 +32,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     private fun requireEditable() {
         check(bluetoothClient.isReady && loopOwner==null) { "设备未就绪或正在闭环中，不能修改设备模式" }
     }
-    suspend fun deviceSnapshot():DeviceSnapshot = mutex.withLock {
+    suspend fun deviceSnapshot():DeviceSnapshot = connectionTransaction {
         check(bluetoothClient.isReady) { "刺激设备未连接" }
         val state=readStatus()
         val sn=request(0x57,byteArrayOf(0))
@@ -46,12 +44,12 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         DeviceSnapshot(state,serial,if(valid)u(3)*256+u(4) else null,if(valid)u(5)*256+u(6) else null,
             u(2).takeIf { it in 0..4 },u(1).takeIf { it in 0..1 }?.let { it==1 },System.currentTimeMillis(),lastTimeSync)
     }
-    suspend fun setSamplingFilterConfirmed(enabled:Boolean) = mutex.withLock {
+    suspend fun setSamplingFilterConfirmed(enabled:Boolean) = connectionTransaction {
         requireEditable()
         val reply=request(0x56,byteArrayOf(1,if(enabled)1 else 0),7)
         check(reply[0].toInt() in listOf(0,2) && reply[1].toInt()==if(enabled)1 else 0) { "滤波设置未确认" }
     }
-    suspend fun syncDeviceTimeConfirmed():String = mutex.withLock {
+    suspend fun syncDeviceTimeConfirmed():String = connectionTransaction {
         requireEditable()
         val calendar=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
         val keys=listOf(java.util.Calendar.SECOND,java.util.Calendar.MINUTE,java.util.Calendar.HOUR_OF_DAY,
@@ -59,11 +57,12 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         fun bcd(v:Int)=((v/10)*16+v%10).toByte()
         val payload=keys.mapIndexed { i,k -> var v=calendar.get(k);if(i==4)v++;if(i==5)v--;if(i==6)v%=100;bcd(v) }.toByteArray()
         val start=android.os.SystemClock.elapsedRealtime()
-        val reply=suspendCancellableCoroutine<ByteArray> { continuation ->
-            bluetoothClient.requestResponse(0x0F,payload,0x09,7).whenComplete { value,error ->
-                if(continuation.isActive) { if(error!=null)continuation.resumeWithException(error) else continuation.resume(value) }
-            }
+        val epoch=currentCoroutineContext()[Sj01ConnectionEpoch]!!
+        epoch.verify(bluetoothClient.connectionGeneration)
+        val reply=awaitSj01Transaction {
+            bluetoothClient.requestResponse(0x0F,payload,0x09,7)
         }
+        epoch.verify(bluetoothClient.connectionGeneration)
         fun decode(i:Int):Int { val v=reply[i].toInt() and 255;require((v and 15)<=9 && (v shr 4)<=9);return (v shr 4)*10+(v and 15) }
         val actual=java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Shanghai")).apply {
             isLenient=false;clear();set(2000+decode(6),decode(4)-1,decode(3),decode(2),decode(1),decode(0))
@@ -73,7 +72,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         val formatter=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.CHINA).apply { timeZone=java.util.TimeZone.getTimeZone("Asia/Shanghai") }
         formatter.format(actual.time).also { lastTimeSync="$it 北京时间（校时确认）" }
     }
-    suspend fun createDeviceMode(template:Sj01Mode):Int = mutex.withLock {
+    suspend fun createDeviceMode(template:Sj01Mode):Int = connectionTransaction {
         requireEditable();check(readStatus().state==TherapyState.IDLE) { "请先停止疗程" }
         check(modes().size<8) { "设备最多保存8个模式" }
         Sj01ModeValidation.validate(template.parameters,template.durationMinutes)
@@ -87,7 +86,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         check(read.durationMinutes==template.durationMinutes && template.parameters.all { (k,v)->kotlin.math.abs((read.parameters[k]?:0.0)-v)<0.00001 }) { "新增后参数回读不一致" }
         id
     }
-    suspend fun deleteDeviceMode(id:Int) = mutex.withLock {
+    suspend fun deleteDeviceMode(id:Int) = connectionTransaction {
         requireEditable();check(readStatus().state==TherapyState.IDLE) { "请先停止疗程" }
         val before=modes();require(before.size>1 && before.any { it.id==id }) { "至少保留一个模式" }
         result(0x37,byteArrayOf(id.toByte()),1)
@@ -132,29 +131,36 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         }
     }
 
-    private suspend fun request(cmd: Int, data: ByteArray = byteArrayOf(), length: Int = -1): ByteArray =
-        suspendCancellableCoroutine { continuation ->
-            bluetoothClient.request(cmd, data, length).whenComplete { value, error ->
-                if (continuation.isActive) {
-                    if (error != null) continuation.resumeWithException(error) else continuation.resume(value)
-                }
-            }
+    private suspend fun <T> connectionTransaction(action: suspend () -> T): T {
+        val epoch = Sj01ConnectionEpoch(bluetoothClient.connectionGeneration)
+        return mutex.withLock {
+            epoch.verify(bluetoothClient.connectionGeneration)
+            withContext(epoch) { action() }
         }
+    }
+    private suspend fun request(cmd: Int, data: ByteArray = byteArrayOf(), length: Int = -1): ByteArray {
+        val epoch = currentCoroutineContext()[Sj01ConnectionEpoch]
+            ?: Sj01ConnectionEpoch(bluetoothClient.connectionGeneration)
+        epoch.verify(bluetoothClient.connectionGeneration)
+        val reply = awaitSj01Transaction { bluetoothClient.request(cmd, data, length) }
+        epoch.verify(bluetoothClient.connectionGeneration)
+        return reply
+    }
     private fun operation(label: String, action: suspend () -> Unit) {
         val expected = generation
+        val epoch = bluetoothClient.connectionGeneration
         scope.launch {
-            mutex.withLock {
-                if (expected != generation) return@withLock
-                message.value = "$label，等待设备确认"
-                try {
+            try {
+                connectionTransaction {
+                    if (expected != generation || epoch != bluetoothClient.connectionGeneration) return@connectionTransaction
+                    message.value = "$label，等待设备确认"
                     check(bluetoothClient.isReady) { "SJ01 未就绪，请完成蓝牙连接和握手" }
                     check(loopOwner == null) { "心率闭环正在使用设备，请先在闭环页面停止" }
                     action()
                     message.value = "$label，设备回读已确认"
-                } catch (error: Exception) {
-                    message.value = "${label}失败：${error.message}"
                 }
-            }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) { message.value = "${label}失败：${error.message}" }
         }
     }
     private suspend fun readStatus() = Sj01Status.decode(request(0x10, length = 11))
@@ -162,8 +168,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         val reply = request(cmd, data, length)
         check(reply[0].toInt() == 0) { "命令 0x${cmd.toString(16)} 被拒绝，结果码 ${reply[0].toInt() and 255}" }
     }
-    suspend fun readModes(): List<Sj01Mode> = mutex.withLock { modes() }
-    suspend fun readLoopSetup(): Pair<Sj01Status,List<Sj01Mode>> = mutex.withLock {
+    suspend fun readModes(): List<Sj01Mode> = connectionTransaction { modes() }
+    suspend fun readLoopSetup(): Pair<Sj01Status,List<Sj01Mode>> = connectionTransaction {
         readStatus() to modes()
     }
     private suspend fun modes(): List<Sj01Mode> {
@@ -221,6 +227,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     }
     private suspend fun stopLocked() {
         val state = readStatus()
+        if (state.state == TherapyState.IDLE && state.intensity == 0) return
         result(0x12, Sj01Protocol.control(false, state.modeId), 12)
         val actual = readStatus()
         check(actual.state == TherapyState.IDLE && actual.intensity == 0) { "停止或零档尚未确认：$actual" }
@@ -243,14 +250,14 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
             result(0x11, Sj01Protocol.intensity(snapshot.currentIntensity), 2)
             val after = readStatus()
             check(after.modeId == id && after.intensity == snapshot.currentIntensity &&
-                (after.state == TherapyState.RUNNING || snapshot.currentIntensity == 0)) { "启动或档位未确认" }
+                after.state == TherapyState.RUNNING) { "启动或档位未确认" }
             lastParam = snapshot
         }
     }
     fun stop() { generation++; operation("停止刺激") { stopLocked() } }
     suspend fun stopAndConfirmManual(): Sj01Status {
         generation++
-        return mutex.withLock {
+        return connectionTransaction {
             check(loopOwner == null) { "闭环仍在停止处理中，请等待停止确认" }
             check(bluetoothClient.isReady) { "设备未就绪，无法确认停止，请使用设备停止键" }
             stopLocked()
@@ -273,7 +280,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
             result(0x11, Sj01Protocol.intensity(level), 2)
             val after = readStatus()
             check(after.modeId == before.modeId && after.intensity == level &&
-                (after.state == TherapyState.RUNNING || level == 0)) { "设备尚未确认启动" }
+                after.state == TherapyState.RUNNING) { "设备尚未确认启动" }
         }
     }
     fun updateParameters(param: StimParam) = start(param)
@@ -305,7 +312,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     suspend fun editDeviceModeConfirmed(mode:Sj01Mode, changes:Map<String,Double>, duration:Int,
         start:Boolean=false):Sj01Mode {
         val expected=generation
-        return mutex.withLock {
+        return connectionTransaction {
             fun valid() {
                 check(expected==generation && bluetoothClient.isReady && loopOwner==null) { "编辑已取消，或设备正由闭环使用" }
             }
@@ -358,9 +365,9 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         generation++; selectedId = null; lastParam = null; confirmed25LevelFirmware = false
         heartbeat.value = heartbeat.value.copy(error = bluetoothClient.lastConnectionIssue)
     }
-    data class LoopLease(val token: Any, val modeId: Int, val modeDescription: String)
+    data class LoopLease(val token: Any, val modeId: Int, val modeDescription: String, val connectionEpoch: Long)
 
-    suspend fun acquireLoop(): LoopLease = mutex.withLock {
+    suspend fun acquireLoop(): LoopLease = connectionTransaction {
         check(loopOwner == null && bluetoothClient.isReady) { "设备正忙或尚未就绪" }
         val state = readStatus()
         check(state.state == TherapyState.IDLE) { "请先停止已有疗程" }
@@ -371,14 +378,14 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         val p = mode.parameters
         val description = "${mode.label} · 载波 ${p["freq"] ?: 0.0} Hz · 每相 ${p["pw"] ?: 0.0} μs" +
             if (mode.type == 1) " · 每簇 ${p["bn"] ?: 0.0} 周期 · 簇频率 ${p["bfreq"] ?: 0.0} Hz" else ""
-        LoopLease(token, mode.id, description)
+        LoopLease(token, mode.id, description, bluetoothClient.connectionGeneration)
     }
 
     /** Claim is held from baseline through recovery so manual commands cannot race the loop. */
     suspend fun startLoopConfirmed(lease: LoopLease, level: Int) {
         val expected = generation
-        mutex.withLock {
-            check(loopOwner === lease.token && bluetoothClient.isReady) { "闭环连接已失效" }
+        connectionTransaction {
+            check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady) { "闭环连接已失效" }
             require(level in 0..maximumLevel) { "档位须为0～$maximumLevel" }
             try {
                 val before = readStatus()
@@ -404,8 +411,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     suspend fun applyLoopParametersConfirmed(lease: LoopLease, parameters: Sj01Mode, durationMinutes: Int,
         beforeUpdate: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, latestLevel: () -> Int) {
         val expected=generation
-        mutex.withLock {
-            fun valid() { check(expected==generation && loopOwner===lease.token && bluetoothClient.isReady) { "参数更新已取消或连接失效" } }
+        connectionTransaction {
+            fun valid() { check(expected==generation && loopOwner===lease.token && lease.connectionEpoch==bluetoothClient.connectionGeneration && bluetoothClient.isReady) { "参数更新已取消或连接失效" } }
             valid()
             val first=lease.token !in parameterSessions
             try {
@@ -429,7 +436,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 parameterSessions.add(lease.token)
             } catch(error:Exception) {
                 trace("PARAMETER_FAILED ${error.message}")
-                if(loopOwner===lease.token)runCatching { stopLocked() }.onFailure { trace("PARAMETER_STOP_UNCONFIRMED ${it.message}") }
+                if(loopOwner===lease.token && lease.connectionEpoch==bluetoothClient.connectionGeneration)runCatching { stopLocked() }.onFailure { trace("PARAMETER_STOP_UNCONFIRMED ${it.message}") }
                 throw error
             }
         }
@@ -437,8 +444,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     /** Firmware requires stopping before selecting a different saved mode. */
     suspend fun applyStrategyConfirmed(lease: LoopLease, param: StimParam) {
         val expected=generation
-        mutex.withLock {
-            check(loopOwner===lease.token && bluetoothClient.isReady) { "策略连接已失效" }
+        connectionTransaction {
+            check(loopOwner===lease.token && lease.connectionEpoch==bluetoothClient.connectionGeneration && bluetoothClient.isReady) { "策略连接已失效" }
             require(param.currentIntensity in 0..maximumLevel)
             stopLocked()
             check(expected==generation) { "策略已取消" }
@@ -450,8 +457,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     suspend fun switchLoopModeConfirmed(lease: LoopLease, modeId: Int, level: Int,
         beforeSwitch: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, latestLevel: () -> Int = { level }) {
         val expected = generation
-        mutex.withLock {
-            check(loopOwner === lease.token && bluetoothClient.isReady) { "闭环连接已失效" }
+        connectionTransaction {
+            check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady) { "闭环连接已失效" }
             fun valid() { check(expected == generation && loopOwner === lease.token) { "切换已取消" } }
             var step = "等待切换"
             suspend fun <T> tracked(label: String, action: suspend () -> T): T {
@@ -501,8 +508,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     }
     suspend fun adjustLoopIntensityConfirmed(lease: LoopLease, modeId: Int, level: Int, confirmed: () -> Unit) {
         val expected = generation
-        mutex.withLock {
-            check(loopOwner === lease.token && bluetoothClient.isReady && expected == generation) { "调档已取消或连接失效" }
+        connectionTransaction {
+            check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady && expected == generation) { "调档已取消或连接失效" }
             require(level in 0..maximumLevel)
             val before = readStatus()
             check(before.state == TherapyState.RUNNING && before.modeId == modeId) { "模式正在切换，请稍后调档" }
@@ -516,8 +523,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         }
     }
     suspend fun stopLoopConfirmed(lease: LoopLease) {
-        mutex.withLock {
-            check(loopOwner === lease.token) { "闭环设备租约已失效" }
+        connectionTransaction {
+            check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration) { "闭环连接已变化，旧停止操作已取消" }
             stopLocked()
         }
     }

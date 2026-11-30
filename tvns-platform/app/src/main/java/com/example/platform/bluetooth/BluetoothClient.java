@@ -48,7 +48,7 @@ public class BluetoothClient {
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic business;
     private boolean ready;
-    private long connectionGeneration;
+    private volatile long connectionGeneration;
     private long connectedAtMs;
     private String lastConnectionIssue = "尚未连接";
     public long getConnectionGeneration() { return connectionGeneration; }
@@ -73,7 +73,12 @@ public class BluetoothClient {
     }
     public java.util.concurrent.CompletableFuture<byte[]> requestResponse(int command, byte[] data, int responseCommand, int expectedLength) {
         java.util.concurrent.CompletableFuture<byte[]> result = new java.util.concurrent.CompletableFuture<>();
+        final long requestedGeneration = connectionGeneration;
         mainHandler.post(() -> {
+            if (requestedGeneration != connectionGeneration) {
+                result.completeExceptionally(new IllegalStateException("蓝牙连接已变化，旧请求已取消"));
+                return;
+            }
             if (!ready) {
                 result.completeExceptionally(new IllegalStateException("设备未就绪：" + lastConnectionIssue));
                 return;
@@ -297,11 +302,13 @@ public class BluetoothClient {
     }
 
     public void close() {
+        connectionGeneration++;
         ready = false;
         mainHandler.removeCallbacks(responseTimeout);
         if (pending != null) {
-            pending.completeExceptionally(new IllegalStateException("连接已失效，设备状态未知"));
-            pending = null; pendingCommand = -1;
+            java.util.concurrent.CompletableFuture<byte[]> abandoned = pending;
+            pending = null; pendingCommand = -1; pendingResponseCommand = -1; pendingLength = -1;
+            abandoned.completeExceptionally(new IllegalStateException("连接已失效，设备状态未知"));
         }
         statusFlow.setValue(null); mtu = 23;
         mainHandler.removeCallbacks(connectionTimeout);

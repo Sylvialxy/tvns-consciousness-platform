@@ -188,8 +188,8 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         root.findViewById<View>(R.id.btn_strategy_config).isEnabled=!busy && !awaitingEcg
         val name=when(config) {
             is com.example.platform.logic.strategy.InterventionConfig.Fixed -> "固定参数"
-            is com.example.platform.logic.strategy.InterventionConfig.Threshold -> "RMSSD阈值"
-            is com.example.platform.logic.strategy.InterventionConfig.Trend -> "RMSSD趋势"
+            is com.example.platform.logic.strategy.InterventionConfig.Threshold -> "阈值法"
+            is com.example.platform.logic.strategy.InterventionConfig.Trend -> "趋势法"
             else -> "未配置策略"
         }
         val hint=when {
@@ -231,9 +231,35 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         fun number(value:Double?)=value?.let { "%.1f".format(it) } ?: "—"
         val baseline=manager.baselineRmssd.value
         root.findViewById<TextView>(R.id.metric_rmssd).text="当前 RMSSD\n${number(metric.rmssd.takeIf { valid })} ms"
-        root.findViewById<TextView>(R.id.metric_baseline).text="基线\n${number(baseline)} ms"
-        val threshold=baseline?.times(1.2).takeIf { config is com.example.platform.logic.strategy.InterventionConfig.Threshold }
-        root.findViewById<TextView>(R.id.metric_threshold).text=if(config is com.example.platform.logic.strategy.InterventionConfig.Fixed) "固定参数\n不参与反馈切换" else if(config is com.example.platform.logic.strategy.InterventionConfig.Trend) "趋势判定\n快慢均线差 ±0.5" else "判定阈值\n${number(threshold)} ms"
+        val trend=manager.trendProgress.value
+        val middle=root.findViewById<TextView>(R.id.metric_baseline)
+        val right=root.findViewById<TextView>(R.id.metric_threshold)
+        middle.visibility=View.VISIBLE
+        right.visibility=View.VISIBLE
+        when(config) {
+            is com.example.platform.logic.strategy.InterventionConfig.Trend -> {
+                middle.text="快慢均线差\n${trend.differenceMs?.let { "%+.2f".format(it) } ?: "—"} ms"
+                right.text="判定进度\n${if(!busy) "未运行" else if(trend.ready) if(valid) "已就绪" else "等待有效值" else "${trend.samples}/60 个有效值"}"
+                root.findViewById<TextView>(R.id.rmssd_placeholder).text=when {
+                    !busy -> "开始后先采集60秒心电，再积累趋势值"
+                    !valid -> root.findViewById<TextView>(R.id.rmssd_placeholder).text.toString()
+                    !trend.ready -> "积累趋势值 ${trend.samples}/60 · 有效值每秒更新"
+                    else -> "均线差 > +0.5 ms 转维持型，< −0.5 ms 转增强型"
+                }
+            }
+            is com.example.platform.logic.strategy.InterventionConfig.Threshold -> {
+                middle.text="基线\n${number(baseline)} ms"
+                right.text="判定阈值\n${number(baseline?.times(1.2))} ms"
+            }
+            is com.example.platform.logic.strategy.InterventionConfig.Fixed -> {
+                middle.text="固定参数\n不参与反馈切换"
+                right.visibility=View.GONE
+            }
+            else -> {
+                middle.text="请先配置策略"
+                right.visibility=View.GONE
+            }
+        }
         fun card(id:Int,title:String,param:com.example.platform.tvns.StimParam?,role:Int) {
             val text=root.findViewById<TextView>(id)
             val active=adjustable && manager.activeParameter.value==role

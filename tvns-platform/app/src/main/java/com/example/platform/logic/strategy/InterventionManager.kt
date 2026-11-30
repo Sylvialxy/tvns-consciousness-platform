@@ -20,6 +20,7 @@ class InterventionManager(private val tvnsController: TvnsController,
     val activeParameter=MutableStateFlow<Int?>(null)
     val switching=MutableStateFlow(false)
     val adjusting=MutableStateFlow(false)
+    val trendProgress=MutableStateFlow(RmssdTrendProgress())
     val baselineRmssd=MutableStateFlow<Double?>(null)
     val selectedConfig:InterventionConfig? get()=currentConfig
     val presentation=MutableStateFlow("请先保存策略，再点击开始")
@@ -35,7 +36,7 @@ class InterventionManager(private val tvnsController: TvnsController,
     fun applyConfig(config:InterventionConfig) {
         check(!running.value) { "请先停止当前干预" }
         require(config is InterventionConfig.Fixed || config is InterventionConfig.Threshold || config is InterventionConfig.Trend)
-        baselineRmssd.value=null;activeParameter.value=null
+        baselineRmssd.value=null;trendProgress.value=RmssdTrendProgress();activeParameter.value=null
         currentConfig=config
         presentation.value="策略已保存 · 点击开始后运行"
     }
@@ -50,7 +51,7 @@ class InterventionManager(private val tvnsController: TvnsController,
             is InterventionConfig.Trend -> listOf(config.enhancedParam,config.maintenanceParam)
             else -> return
         }
-        file=recordFile;records.value=emptyList();baselineRmssd.value=null;activeParameter.value=null;running.value=true
+        file=recordFile;records.value=emptyList();baselineRmssd.value=null;trendProgress.value=RmssdTrendProgress();activeParameter.value=null;running.value=true
         job=scope.launch {
             var acquired:TvnsController.LoopLease?=null
             var reason="手动停止"
@@ -101,7 +102,14 @@ class InterventionManager(private val tvnsController: TvnsController,
                     this@InterventionManager.intensity=state.intensity
                     val metric=ecgRepository.metricsFlow.value
                     val remaining=(end-now+999)/1000
-                    presentation.value="${if(maintenance) "维持型" else if(config is InterventionConfig.Fixed) "固定参数" else "增强型"}运行 · 剩余${remaining/60}:${(remaining%60).toString().padStart(2,'0')} · RMSSD ${if(metric.rmssd>0) "%.1f ms".format(metric.rmssd) else "等待有效60秒窗口"}"
+                    val fresh=now-metric.calculatedAtMs in 0..3000 && metric.isValidForFeedback && metric.rmssd.isFinite() && metric.rmssd>0
+                    val feedback=when {
+                        config is InterventionConfig.Fixed -> "固定参数 · 不参与反馈切换"
+                        !fresh -> "反馈准备中 · 等待有效60秒窗口"
+                        config is InterventionConfig.Trend && !trendProgress.value.ready -> "反馈准备中 · 趋势${trendProgress.value.samples}/60个有效值"
+                        else -> "反馈判定中"
+                    }
+                    presentation.value="${if(maintenance) "维持型" else if(config is InterventionConfig.Fixed) "固定参数" else "增强型"}运行 · 剩余${remaining/60}:${(remaining%60).toString().padStart(2,'0')} · $feedback"
                     if(metric===lastMetric)continue
                     lastMetric=metric
                     val value=metric.strategyFeedbackValue
@@ -112,6 +120,7 @@ class InterventionManager(private val tvnsController: TvnsController,
                         is InterventionConfig.Trend -> rule.trend(value,maintenance)
                         else -> maintenance
                     }
+                    if(config is InterventionConfig.Trend) trendProgress.value=rule.progress
                     if(next!=maintenance) {
                         event("RMSSD %.2f ms · 请求切换${if(next) "维持型" else "增强型"}".format(value))
                         apply(if(next)1 else 0);maintenance=next
