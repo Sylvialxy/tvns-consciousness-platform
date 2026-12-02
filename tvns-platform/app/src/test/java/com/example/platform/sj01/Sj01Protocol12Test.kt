@@ -8,7 +8,7 @@ class Sj01Protocol12Test {
         assertArrayEquals(byteArrayOf(0x55, 0xBB.toByte(), 0, 0x10, 0x20), Sj01Protocol.encode(0x10))
     }
     @Test fun everySplitPreservesFrameIncludingSingleHeaderByte() {
-        val frame = Sj01Protocol.encode(0x10, byteArrayOf(3, 2, 25, 0, 90, 0, 60, 100, -1, -1, 0))
+        val frame = Sj01Protocol.encode(0x10, byteArrayOf(3, 2, 20, 0, 90, 0, 60, 100, -1, -1, 0))
         for (split in 0..frame.size) {
             val parser = Sj01FrameParser()
             val frames = parser.feed(frame.copyOfRange(0, split), 1) +
@@ -16,7 +16,7 @@ class Sj01Protocol12Test {
             assertEquals(1, frames.size)
             val status = Sj01Status.decode(frames.single().data)
             assertEquals(TherapyState.PAUSED, status.state)
-            assertEquals(25, status.intensity)
+            assertEquals(20, status.intensity)
             assertEquals(90, status.remainingSeconds)
         }
     }
@@ -26,8 +26,8 @@ class Sj01Protocol12Test {
         assertEquals(1, Sj01FrameParser().feed(broken + valid, 1).size)
     }
     @Test fun rejectsOutOfRangeIntensity() {
-        assertArrayEquals(byteArrayOf(25), Sj01Protocol.intensity(25))
-        assertThrows(IllegalArgumentException::class.java) { Sj01Protocol.intensity(26) }
+        assertArrayEquals(byteArrayOf(20), Sj01Protocol.intensity(20))
+        assertThrows(IllegalArgumentException::class.java) { Sj01Protocol.intensity(21) }
     }
     @Test fun rejectsWaveformWithoutBiphasicTimingMargin() {
         val values = mapOf("type" to 1.0, "freq" to 1000.0, "pw" to 500.0,

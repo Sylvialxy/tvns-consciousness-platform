@@ -18,7 +18,7 @@ data class StimParam(
     /** 脉冲宽度 (μs), 默认 200μs */
     var pulseWidth: Int = 200,
 
-    /** SJ01 业务档位 0～25，21～25 需确认固件能力。 */
+    /** SJ01 业务档位 0～20（2026-10-23 协议）。 */
     var currentIntensity: Int = 0,
 
     // ============ 2. 模式与调制参数 ============

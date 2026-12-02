@@ -14,8 +14,9 @@ class LoopModeSelectionTest {
         val (a,b)=LoopModeSelection.defaults(listOf(mode(3),mode(5)),3,null)
         assertEquals(3,a.id);assertEquals(5,b.id)
     }
-    @Test(expected=IllegalArgumentException::class) fun singleModeCannotSupplyBothRoles() {
-        LoopModeSelection.defaults(listOf(mode(1)),1,null)
+    @Test fun singleModeCanSupplyBothRoles() {
+        val (a,b)=LoopModeSelection.defaults(listOf(mode(1)),1,null)
+        assertEquals(1,a.id);assertEquals(1,b.id)
     }
     @Test fun duplicateWaveformsIgnoreModeIdButRespectParametersAndSham() {
         assertTrue(LoopModeSelection.sameWaveform(mode(1),mode(2)))

@@ -167,7 +167,7 @@ class CurrentView @JvmOverloads constructor(
     }
 
     private fun updateRangeHint() {
-        tvRangeHint.text = "0～25 档，21～25 档需确认固件能力"
+        tvRangeHint.text = "0～20 档"
     }
 
     // --- 公开 API ---

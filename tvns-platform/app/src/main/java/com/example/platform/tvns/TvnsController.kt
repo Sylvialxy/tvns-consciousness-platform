@@ -25,8 +25,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     private val maintenance = Sj01MaintenanceSchedule()
     private var maintenanceGeneration = -1L
     val connectionIssue get() = bluetoothClient.lastConnectionIssue
-    var confirmed25LevelFirmware = false
-    val maximumLevel get() = if (confirmed25LevelFirmware) 25 else 20
+    // SJ01 protocol baseline: 2026-10-23 (document 1.1).
+    val maximumLevel get() = 20
     private var lastTimeSync: String? = null
 
     private fun requireEditable() {
@@ -35,19 +35,13 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     suspend fun deviceSnapshot():DeviceSnapshot = connectionTransaction {
         check(bluetoothClient.isReady) { "刺激设备未连接" }
         val state=readStatus()
-        val sn=request(0x57,byteArrayOf(0))
-        val serial=if(sn.size>=2 && sn[0].toInt()==0 && sn[1].toInt()==0)
-            sn.drop(2).toByteArray().toString(Charsets.US_ASCII).ifEmpty { null } else null
-        val adc=request(0x56,byteArrayOf(0),7)
-        fun u(i:Int)=adc[i].toInt() and 255
-        val valid=u(0)==0 && u(2) in listOf(1,3)
-        DeviceSnapshot(state,serial,if(valid)u(3)*256+u(4) else null,if(valid)u(5)*256+u(6) else null,
-            u(2).takeIf { it in 0..4 },u(1).takeIf { it in 0..1 }?.let { it==1 },System.currentTimeMillis(),lastTimeSync)
+        // Legacy devices observed in testing do not answer optional 0x56/0x57.
+        // Connection health must depend on core status, not optional telemetry.
+        DeviceSnapshot(state, null, null, null, null, null,
+            System.currentTimeMillis(), lastTimeSync)
     }
-    suspend fun setSamplingFilterConfirmed(enabled:Boolean) = connectionTransaction {
-        requireEditable()
-        val reply=request(0x56,byteArrayOf(1,if(enabled)1 else 0),7)
-        check(reply[0].toInt() in listOf(0,2) && reply[1].toInt()==if(enabled)1 else 0) { "滤波设置未确认" }
+    suspend fun setSamplingFilterConfirmed(enabled:Boolean) {
+        throw UnsupportedOperationException("当前旧固件兼容模式不支持采样滤波设置")
     }
     suspend fun syncDeviceTimeConfirmed():String = connectionTransaction {
         requireEditable()
@@ -77,7 +71,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         check(modes().size<8) { "设备最多保存8个模式" }
         Sj01ModeValidation.validate(template.parameters,template.durationMinutes)
         val json=JSONObject()
-        template.parameters.forEach { (k,v)->json.put(k,if(v==v.toLong().toDouble())v.toLong() else v) }
+        template.parameters.forEach { (k,v)-> if(v==v.toLong().toDouble()) json.put(k,v.toLong()) else json.put(k,v) }
         json.put("dur",template.durationMinutes)
         val data=json.toString().toByteArray(Charsets.UTF_8);require(data.size<=176)
         val reply=request(0x36,data,2);check(reply[0].toInt()==0) { "新增模式被拒绝：${reply[0]}" }
@@ -207,17 +201,26 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         values["off"] = param.blockOffTime * 1_000_000.0
         return saveValues(id, values, param.durationMinutes)
     }
-    private suspend fun saveValues(id: Int, values: Map<String, Double>, duration: Int): Int {
+    private suspend fun saveValues(id: Int, requested: Map<String, Double>, duration: Int): Int {
+        val existing = modes().firstOrNull { it.id == id } ?: error("目标模式已不存在")
+        val values = existing.parameters.toMutableMap().apply {
+            putAll(requested)
+            if (get("type") == 0.0) {
+                put("bn", 0.0); put("bfreq", 0.0)
+            }
+        }
         Sj01ModeValidation.validate(values, duration)
         val json = JSONObject()
         json.put("id", id)
         values.forEach { (key, value) ->
-            json.put(key, if (value == value.toLong().toDouble()) value.toLong() else value)
+            if (value == value.toLong().toDouble()) json.put(key, value.toLong()) else json.put(key, value)
         }
         json.put("dur", duration)
         val encoded = json.toString().toByteArray(Charsets.UTF_8)
         require(encoded.size <= 176) { "完整模式超过 176 字节" }
-        result(0x36, encoded, 2)
+        android.util.Log.i("SJ01", "SAVE_MODE JSON=" + json.toString())
+        val savedReply = request(0x36, encoded, 2)
+        check(savedReply[0].toInt() == 0) { "模式保存被拒绝，结果码 ${savedReply[0].toInt() and 255}；参数=$json" }
         val actual = modes().first { it.id == id }
         check(actual.durationMinutes == duration && values.all { (key, value) ->
             kotlin.math.abs((actual.parameters[key] ?: 0.0) - value) < 0.00001
@@ -362,7 +365,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     }
     fun disconnected() {
         lastTimeSync=null;parameterSessions.clear()
-        generation++; selectedId = null; lastParam = null; confirmed25LevelFirmware = false
+        generation++; selectedId = null; lastParam = null
         heartbeat.value = heartbeat.value.copy(error = bluetoothClient.lastConnectionIssue)
     }
     data class LoopLease(val token: Any, val modeId: Int, val modeDescription: String, val connectionEpoch: Long)
@@ -455,7 +458,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         switchLoopModeConfirmed(lease,lease.modeId,param.currentIntensity)
     }
     suspend fun switchLoopModeConfirmed(lease: LoopLease, modeId: Int, level: Int,
-        beforeSwitch: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, latestLevel: () -> Int = { level }) {
+        beforeSwitch: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, remainingSeconds: (() -> Long)? = null, latestLevel: () -> Int = { level }) {
         val expected = generation
         connectionTransaction {
             check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady) { "闭环连接已失效" }
@@ -485,6 +488,29 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 valid()
                 tracked("选择模式 0x13") { result(0x13, byteArrayOf(modeId.toByte()), 2) }
                 check(tracked("选择模式回读 0x10") { readStatus() }.modeId == modeId) { "模式选择未确认" }
+                val durationMinutes = remainingSeconds?.invoke()?.let { seconds ->
+                    require(seconds > 0) { "闭环总时间已到，取消启动" }
+                    val minutes = (seconds + 59) / 60
+                    require(minutes in 1..99) { "硬件倒计时同步仅支持1～99分钟" }
+                    minutes.toInt()
+                }
+                if (durationMinutes != null) {
+                    tracked("同步闭环剩余时间 ${durationMinutes}分钟 0x14") {
+                        val reply = request(0x14, byteArrayOf((durationMinutes shr 8).toByte(), durationMinutes.toByte()), 3)
+                        check(reply[0].toInt() == 0 &&
+                            ((reply[1].toInt() and 255) * 256 + (reply[2].toInt() and 255)) == durationMinutes) {
+                            "硬件时长同步未确认，结果码 ${reply[0].toInt() and 255}"
+                        }
+                    }
+                }
+                // Selecting the same ID is a firmware no-op. Explicit STOP resets its timer.
+                tracked("重置目标疗程 0x12") { result(0x12, Sj01Protocol.control(false, modeId), 12) }
+                val reset = tracked("重置倒计时回读 0x10") { readStatus() }
+                check(reset.modeId == modeId && reset.state == TherapyState.IDLE && reset.intensity == 0 &&
+                    reset.totalSeconds > 0 && reset.remainingSeconds == reset.totalSeconds &&
+                    (durationMinutes == null || reset.totalSeconds == durationMinutes * 60)) {
+                    "设备倒计时未重置：剩余${reset.remainingSeconds}秒 / 总时长${reset.totalSeconds}秒，已阻止启动"
+                }
                 valid()
                 tracked("设置零档 0x11") { result(0x11, Sj01Protocol.intensity(0), 2) }
                 valid()

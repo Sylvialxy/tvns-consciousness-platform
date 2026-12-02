@@ -18,7 +18,7 @@ object Sj01Protocol {
         return byteArrayOf(if (enable) 1 else 0, modeId.toByte())
     }
     fun intensity(level: Int): ByteArray {
-        require(level in 0..25) { "强度必须为 0～25 档" }
+        require(level in 0..20) { "强度必须为 0～20 档" }
         return byteArrayOf(level.toByte())
     }
 }
@@ -61,7 +61,7 @@ data class Sj01Status(val state: TherapyState, val modeId: Int, val intensity: I
         fun decode(data: ByteArray): Sj01Status {
             require(data.size == 11) { "状态报文长度错误" }
             fun u(i: Int) = data[i].toInt() and 255
-            require(u(1) in 1..8 && u(2) in 0..25) { "状态枚举或档位错误" }
+            require(u(1) in 1..8 && u(2) in 0..20) { "状态枚举或档位错误" }
             return Sj01Status(when {
                 u(0) and 2 != 0 -> TherapyState.PAUSED
                 u(0) and 1 != 0 -> TherapyState.RUNNING

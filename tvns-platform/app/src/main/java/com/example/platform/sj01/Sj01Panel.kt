@@ -141,11 +141,11 @@ object Sj01Panel {
                 val v = controller.deviceSnapshot(); render(v.status)
                 val valid = v.waveState == 1 || v.waveState == 3
                 val wave = when(v.waveState) { 0 -> "停止"; 1 -> "输出中"; 2 -> "暂停"; 3 -> "门控等待"; 4 -> "故障锁定"; else -> "未知" }
-                detail.text = "SN：${v.serial ?: "未知/未设置"}\n采样：${if(valid) v.rawMv?.let { "$it mV" } ?: "暂无" else "暂无有效采样"} · 滤波值：${if(valid) v.filteredMv?.let { "$it mV" } ?: "暂无" else "暂无有效采样"}\n滤波：${when(v.filterEnabled) { true -> "开"; false -> "关"; else -> "未知" }} · 波形：$wave · 电极：未知\n更新于 ${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.CHINA).format(java.util.Date(v.updatedAtMs))}"
+                detail.text = "SN：${v.serial ?: "未读取（旧固件兼容）"}\n采样：${if(valid) v.rawMv?.let { "$it mV" } ?: "暂无" else "暂无有效采样"} · 滤波值：${if(valid) v.filteredMv?.let { "$it mV" } ?: "暂无" else "暂无有效采样"}\n滤波：${when(v.filterEnabled) { true -> "开"; false -> "关"; else -> "未知" }} · 波形：$wave · 电极：未知\n更新于 ${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.CHINA).format(java.util.Date(v.updatedAtMs))}"
             } finally { snapshotMutex.unlock() }
         }
         statePage.addView(View(activity),LinearLayout.LayoutParams(1,0,1f))
-        val refresh = button(activity, "刷新状态") { task { snapshot() } }.also(::secondary)
+        val refresh = button(activity, "读取硬件状态") { task { snapshot() } }.also(::secondary)
         val start = register(button(activity, "启动（0档）") { task(true) { controller.startSelectedMode(0); yield(); snapshot() } })
         row(activity, statePage, refresh, start)
         val pause = register(button(activity, "暂停") { task(true) { controller.pause(true); yield(); snapshot() } }.also(::secondary)) { latest?.state == TherapyState.RUNNING }
@@ -205,9 +205,22 @@ object Sj01Panel {
                                     edit(activity, controller, mode, scope, { loadModes() }, { busy = false; update() })
                                 }
                                 1 -> task(true) { val id = controller.createDeviceMode(mode); loadModes(); message.text = "新增模式 $id 已确认" }
-                                2 -> AlertDialog.Builder(activity).setTitle("删除模式 ${mode.id}？").setPositiveButton("删除") { _, _ ->
-                                    task(true) { controller.deleteDeviceMode(mode.id); loadModes(); message.text = "删除已确认" }
-                                }.setNegativeButton("取消", null).show()
+                                2 -> {
+                                    val content = LinearLayout(activity).apply {
+                                        orientation = LinearLayout.VERTICAL
+                                        setPadding(dp(activity, 20), dp(activity, 12), dp(activity, 20), dp(activity, 20))
+                                    }
+                                    val confirm = AlertDialog.Builder(activity)
+                                        .setTitle("删除模式 ${mode.id}？").setView(content).create()
+                                    text(content).text = "确认后将删除设备内的此模式。"
+                                    row(activity, content,
+                                        button(activity, "取消") { confirm.dismiss() }.also(::secondary),
+                                        button(activity, "确认删除") {
+                                            confirm.dismiss()
+                                            task(true) { controller.deleteDeviceMode(mode.id); loadModes(); message.text = "删除已确认" }
+                                        })
+                                    confirm.show()
+                                }
                                 3 -> task(true) { controller.selectMode(mode.id); yield(); snapshot() }
                             }
                         }.setNegativeButton("取消", null).show()
@@ -275,24 +288,55 @@ object Sj01Panel {
                 addView(view, LinearLayout.LayoutParams(-1, dp(activity, 38)))
             }, GridLayout.LayoutParams().apply { width = 0; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f) })
         }
-        val type = Spinner(activity).apply { adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, listOf("Tonic", "Burst")); setSelection(mode.type.coerceIn(0, 1)) }
+        val type = Spinner(activity).apply {
+            adapter = object : ArrayAdapter<String>(activity, android.R.layout.simple_spinner_dropdown_item, listOf("Tonic", "Burst")) {
+                private fun style(view: View): View = view.apply {
+                    setBackgroundColor(Color.WHITE)
+                    (this as? TextView)?.apply {
+                        setTextColor(Color.parseColor("#0F172A"))
+                        setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12))
+                    }
+                }
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                    style(super.getView(position, convertView, parent))
+                override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                    style(super.getDropDownView(position, convertView, parent))
+            }
+            setPopupBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.WHITE))
+            setSelection(mode.type.coerceIn(0, 1))
+        }
         cell("波形类型", type)
         fun field(title: String, initial: Number): EditText = EditText(activity).apply {
             textSize = 13f; setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
             setText(initial.toString()); cell(title, this)
         }
-        val duration = field("疗程分钟", mode.durationMinutes)
+        val duration = field("疗程分钟（1～99，整数）", mode.durationMinutes)
         val fields = linkedMapOf<String, EditText>()
-        listOf("freq" to "载波频率 Hz（0.1步进）", "pw" to "单相脉宽 μs", "bn" to "簇内完整周期数", "bfreq" to "簇频率 Hz（0.1步进）", "on" to "ON μs（0连续）", "off" to "OFF μs").forEach { (key, label) ->
+        listOf("freq" to "载波频率 Hz（0.1～9000，步进0.1）", "pw" to "单相脉宽 μs（50～5,000,000，整数）", "bn" to "簇内周期数（0～1000，整数；0关闭簇）", "bfreq" to "簇频率 Hz（启用簇时0.1～9000，步进0.1）", "on" to "ON μs（0～600,000,000，整数；0连续）", "off" to "OFF μs（0～600,000,000，整数）").forEach { (key, label) ->
             fields[key] = field(label, mode.parameters[key] ?: 0.0)
         }
-        val status = TextView(activity).apply { text = "启动固定为0档；留空字段保留原参数"; textSize = 12f; maxLines = 3 }
+        fun updateBurstFields() {
+            val burst = type.selectedItemPosition == 1
+            listOf("bn", "bfreq").forEach { key ->
+                fields[key]?.apply {
+                    isEnabled = burst
+                    alpha = if (burst) 1f else 0.45f
+                    if (!burst) setText("0")
+                }
+            }
+        }
+        type.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateBurstFields() }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+        updateBurstFields()
+        val status = TextView(activity).apply { text = "ON > 0 时，OFF 须 ≥ 1,000 μs。Tonic 的簇参数固定为0。\n频率、脉宽及簇参数还须满足设备组合时序校验。\n以上为协议允许范围；启动固定为0档，留空保留原参数。"; textSize = 12f; setTextColor(Color.parseColor("#475569")) }
         root.addView(status)
         val dialog = AlertDialog.Builder(activity).setTitle("编辑设备模式 ${mode.id}").setView(root).create()
         var pending = false
         val buttons = mutableListOf<View>()
-        fun controls() { (inputs + buttons).forEach { it.isEnabled = !pending }; dialog.setCancelable(!pending) }
+        fun controls() { (inputs + buttons).forEach { it.isEnabled = !pending }; dialog.setCancelable(!pending); if (!pending) updateBurstFields() }
         fun submit(start: Boolean) {
             if(pending) return
             try {
@@ -318,7 +362,11 @@ object Sj01Panel {
                     catch(e: Exception) { status.text = e.message ?: "保存或列表刷新失败，请重试" }
                     finally { pending = false; controls() }
                 }
-            } catch(e: Exception) { status.text = e.message ?: "参数无效" }
+            } catch(e: Exception) {
+                status.text = "未保存：${e.message ?: "参数无效"}"
+                status.setTextColor(Color.parseColor("#B91C1C"))
+                android.widget.Toast.makeText(activity, status.text, android.widget.Toast.LENGTH_LONG).show()
+            }
         }
         val save = button(activity, "保存") { submit(false) }
         val start = button(activity, "保存并0档启动") { submit(true) }

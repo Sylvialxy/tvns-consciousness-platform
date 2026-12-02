@@ -61,7 +61,7 @@ public class BluetoothClient {
     private int pendingResponseCommand = -1;
     private int pendingLength = -1;
     private java.util.concurrent.CompletableFuture<byte[]> pending;
-    private final Runnable responseTimeout = () -> failConnection("SJ01 响应超时，请重连读取设备状态");
+    private final Runnable responseTimeout = () -> failConnection(String.format(java.util.Locale.ROOT, "SJ01 响应超时：命令 0x%02X，等待 0x%02X / %d 字节，MTU=%d，请重连", pendingCommand, pendingResponseCommand, pendingLength, mtu));
     private final kotlinx.coroutines.flow.MutableStateFlow<com.example.platform.sj01.Sj01Status> statusFlow =
             kotlinx.coroutines.flow.StateFlowKt.MutableStateFlow(null);
     public kotlinx.coroutines.flow.StateFlow<com.example.platform.sj01.Sj01Status> getStatusFlow() { return statusFlow; }
@@ -91,6 +91,7 @@ public class BluetoothClient {
                 result.completeExceptionally(new IllegalStateException("MTU 不足：" + mtu));
                 return;
             }
+            Log.i(TAG, String.format(java.util.Locale.ROOT, "TX request cmd=0x%02X response=0x%02X length=%d mtu=%d", command, responseCommand, expectedLength, mtu));
             pending = result; pendingCommand = command; pendingResponseCommand = responseCommand; pendingLength = expectedLength;
             mainHandler.postDelayed(responseTimeout, 5000);
             queueFrame(command, data);
@@ -125,11 +126,15 @@ public class BluetoothClient {
             int command = frame.getCommand();
             byte[] data = frame.getData();
             int length = data.length;
+            Log.i(TAG, String.format(java.util.Locale.ROOT, "RX cmd=0x%02X length=%d pending=0x%02X expectedLength=%d", command, length, pendingCommand, pendingLength));
             if ((command == 0x10 && length == 11) || (command == 0x12 && length == 12)) {
                 try {
                     statusFlow.setValue(com.example.platform.sj01.Sj01Status.Companion.decode(
                             command == 0x10 ? data : java.util.Arrays.copyOfRange(data, 1, 12)));
-                } catch (IllegalArgumentException error) { continue; }
+                } catch (IllegalArgumentException error) {
+                    Log.w(TAG, "SJ01 状态解析失败: " + java.util.Arrays.toString(data), error);
+                    continue;
+                }
             }
             if (command == 0x05 && length == 5) {
                 queueFrame(0x0A, data);
