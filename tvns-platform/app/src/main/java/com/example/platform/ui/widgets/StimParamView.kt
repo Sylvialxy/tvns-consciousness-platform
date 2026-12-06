@@ -101,6 +101,10 @@ class StimParamView @JvmOverloads constructor(
         // 2. 解析基础数值
         val freq = freqStr.toIntOrNull() ?: return null
         val width = widthStr.toIntOrNull() ?: return null
+        if (width !in 50..5_000_000) {
+            etWidth.error = "脉宽须为50～5,000,000 μs，且须满足频率组合校验"
+            return null
+        }
         val blockOn = blockOnStr.toIntOrNull() ?: return null
         val blockOff = blockOffStr.toIntOrNull() ?: return null
 

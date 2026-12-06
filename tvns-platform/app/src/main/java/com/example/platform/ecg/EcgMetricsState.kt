@@ -14,4 +14,4 @@ data class EcgMetricsState(
     // 数据是否有效 (例如在洗脱期内为 false)
     val isValidForFeedback: Boolean = true,
     val calculatedAtMs: Long = 0L
-)
+) { val nuHf: Double? get() = if (lf.isFinite() && hf.isFinite() && lf >= 0 && hf > 0 && lf + hf > 0) 100.0 * hf / (lf + hf) else null }

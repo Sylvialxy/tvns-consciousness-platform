@@ -60,12 +60,14 @@ public class BluetoothClient {
     private int pendingCommand = -1;
     private int pendingResponseCommand = -1;
     private int pendingLength = -1;
+    private int pendingSubcommand = -1;
     private java.util.concurrent.CompletableFuture<byte[]> pending;
     private final Runnable responseTimeout = () -> failConnection("SJ01 响应超时，请重连读取设备状态");
     private final kotlinx.coroutines.flow.MutableStateFlow<com.example.platform.sj01.Sj01Status> statusFlow =
             kotlinx.coroutines.flow.StateFlowKt.MutableStateFlow(null);
     public kotlinx.coroutines.flow.StateFlow<com.example.platform.sj01.Sj01Status> getStatusFlow() { return statusFlow; }
     public boolean isReady() { return ready; }
+    public String getConnectedDeviceName() { return gatt == null ? null : gatt.getDevice().getName(); }
     public int getMtu() { return mtu; }
 
     public java.util.concurrent.CompletableFuture<byte[]> request(int command, byte[] data, int expectedLength) {
@@ -91,6 +93,7 @@ public class BluetoothClient {
                 result.completeExceptionally(new IllegalStateException("MTU 不足：" + mtu));
                 return;
             }
+            pendingSubcommand = command == 0x59 && data.length > 0 ? data[0] & 255 : -1;
             pending = result; pendingCommand = command; pendingResponseCommand = responseCommand; pendingLength = expectedLength;
             mainHandler.postDelayed(responseTimeout, 5000);
             queueFrame(command, data);
@@ -125,6 +128,10 @@ public class BluetoothClient {
             int command = frame.getCommand();
             byte[] data = frame.getData();
             int length = data.length;
+            if (command == 0x03 && length == 2) {
+                int version = ((data[0] & 255) << 8) | (data[1] & 255);
+                Log.i(TAG, "SJ01 firmware version notification=" + version + "; Air protocol baseline=331");
+            }
             if ((command == 0x10 && length == 11) || (command == 0x12 && length == 12)) {
                 try {
                     statusFlow.setValue(com.example.platform.sj01.Sj01Status.Companion.decode(
@@ -144,7 +151,8 @@ public class BluetoothClient {
                 mainHandler.removeCallbacks(responseTimeout);
                 result.completeExceptionally(new IllegalStateException("设备校时被拒绝，结果码 " + (data[0] & 255)));
             } else if (pending != null && command == pendingResponseCommand &&
-                    (pendingLength < 0 || length == pendingLength)) {
+                    (pendingLength < 0 || length == pendingLength) &&
+                    (pendingSubcommand < 0 || (length > 0 && (data[0] & 255) == pendingSubcommand))) {
                 java.util.concurrent.CompletableFuture<byte[]> result = pending;
                 pending = null; pendingCommand = -1;
                 mainHandler.removeCallbacks(responseTimeout);

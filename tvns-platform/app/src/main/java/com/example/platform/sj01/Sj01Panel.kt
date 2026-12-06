@@ -91,6 +91,7 @@ object Sj01Panel {
             background=surface(activity,"#FFFFFF","#E2E8F0")
         }
         statePage.addView(stateCard,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(activity,10) })
+        statePage.addView(button(activity,"原始DAC码控制（空军版3.3.1）") { if(!controller.isLoopOwned) AirCurrentPanel.show(activity) })
         val state = text(stateCard, 14f).apply { setTypeface(null,android.graphics.Typeface.BOLD);setTextColor(Color.parseColor("#2563EB")) }
         val remaining=text(stateCard,32f).apply { setTypeface(null,android.graphics.Typeface.BOLD) }
         val metrics=text(stateCard,13f).apply { setTextColor(Color.parseColor("#475569")) }
@@ -284,7 +285,7 @@ object Sj01Panel {
         }
         val duration = field("疗程分钟", mode.durationMinutes)
         val fields = linkedMapOf<String, EditText>()
-        listOf("freq" to "载波频率 Hz（0.1步进）", "pw" to "单相脉宽 μs", "bn" to "簇内完整周期数", "bfreq" to "簇频率 Hz（0.1步进）", "on" to "ON μs（0连续）", "off" to "OFF μs").forEach { (key, label) ->
+        listOf("freq" to "载波频率 Hz（0.1步进）", "pw" to "单相脉宽 μs（最低50）", "bn" to "簇内完整周期数", "bfreq" to "簇频率 Hz（0.1步进）", "on" to "ON μs（0连续）", "off" to "OFF μs").forEach { (key, label) ->
             fields[key] = field(label, mode.parameters[key] ?: 0.0)
         }
         val status = TextView(activity).apply { text = "启动固定为0档；留空字段保留原参数"; textSize = 12f; maxLines = 3 }

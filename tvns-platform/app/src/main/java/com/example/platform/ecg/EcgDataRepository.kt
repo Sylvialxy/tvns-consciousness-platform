@@ -24,6 +24,9 @@ class EcgDataRepository private constructor() {
     private val wristbandAlgorithmNotch = BiquadNotchFilter(sampleRateHz = 250)
     private val wristbandResampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
     private val triggerAnalyzer = TriggerEcgAnalyzer()
+    private val liveMetricBuffer = ArrayDeque<Double>()
+    private var liveMetricCounter = 0
+    private val liveMetricMutex = Mutex()
     private val calculationMutex = Mutex()
     @Volatile private var dataGeneration = 0L
     private val wristIntegrity = WristEcgIntegrity()
@@ -424,6 +427,32 @@ class EcgDataRepository private constructor() {
         // RMSSD 策略使用独立的滚动窗口计算。
         val liveResult=triggerAnalyzer.accept(resampledMv,android.os.SystemClock.elapsedRealtime(),integrityIssue)
         if(liveResult!=null)_triggerFlow.value=liveResult
+        val metricSnapshot = synchronized(liveMetricBuffer) {
+            if (integrityIssue != null) { liveMetricBuffer.clear(); liveMetricCounter = 0; _metricsFlow.value = EcgMetricsState() }
+            else resampledMv.forEach { liveMetricBuffer.addLast(it) }
+            while (liveMetricBuffer.size > 200 * 300) liveMetricBuffer.removeFirst()
+            liveMetricCounter += resampledMv.size
+            if (liveMetricCounter >= 1000) {
+                liveMetricCounter = 0
+                liveMetricBuffer.toDoubleArray()
+            } else null
+        }
+        if (metricSnapshot != null && integrityIssue == null) {
+            val metricGeneration = dataGeneration
+            scope.launch {
+                if (!liveMetricMutex.tryLock()) return@launch
+                try {
+                    val rmssd = if (metricSnapshot.size >= 200*60) EcgProcessor.calculateRMSSD(metricSnapshot.takeLast(200*60).toDoubleArray()) else 0.0
+                    val frequency = if (metricSnapshot.size >= 200*300) EcgProcessor.calculateHrvFrequencyMetrics(metricSnapshot) else null
+                    if (metricGeneration == dataGeneration) _metricsFlow.value = EcgMetricsState(
+                        heartRate = liveResult?.heartRate ?: _triggerFlow.value?.heartRate ?: 0.0,
+                        rmssd = rmssd, lf = frequency?.lf ?: 0.0, hf = frequency?.hf ?: 0.0,
+                        lfHfRatio = frequency?.lfHfRatio ?: 0.0,
+                        isValidForFeedback = rmssd.isFinite() && rmssd > 0,
+                        calculatedAtMs = android.os.SystemClock.elapsedRealtime())
+                } finally { liveMetricMutex.unlock() }
+            }
+        }
         if (currentMode == AppMode.HEART_RATE_TRIGGER) {
             scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
             return
@@ -467,6 +496,7 @@ class EcgDataRepository private constructor() {
     }
 
     @Synchronized fun clearData() {
+        synchronized(liveMetricBuffer) { liveMetricBuffer.clear(); liveMetricCounter = 0 }
         dataGeneration++
         triggerAnalyzer.reset()
         wristIntegrity.reset()

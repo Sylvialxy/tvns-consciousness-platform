@@ -12,8 +12,8 @@ internal object HeartRateThresholdPresentation {
 
     fun present(engine: HeartRateLoop?, sample: TriggerEcgSample?, now: Long,
         lastGood: Pair<Long, Double>?): Display {
-        val fresh = sample?.heartRate?.takeIf { it.isFinite() && it in 30.0..200.0 && sample.qualityIssue == null &&
-            now - sample.receivedAtMs in 0..1500 }
+        val fresh = sample?.heartRate?.takeIf { it.isFinite() && (engine?.config?.metricFeedback == true || it in 30.0..200.0) && sample.qualityIssue == null &&
+            now - sample.receivedAtMs in 0..(if(engine?.config?.metricFeedback == true) 12000 else 1500) }
         val cached = lastGood?.takeIf { now - it.first in 0..5000 }?.second
         val rate = fresh ?: cached
         val target = engine?.baseline?.plus(engine.config.riseBpm)

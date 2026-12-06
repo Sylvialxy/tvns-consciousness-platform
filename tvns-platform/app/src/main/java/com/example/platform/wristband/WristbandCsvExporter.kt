@@ -9,7 +9,12 @@ import java.io.File
 class WristbandCsvExporter(private val context: Context) {
     fun export(files: WristbandSessionFiles): String {
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/tVNS/${files.sessionId}"
-        exportOne(files.ecgFile, relativePath)
+        val rate = context.getSharedPreferences("export_sampling", 0).getInt("rate", 500)
+        val derived = File(context.cacheDir, "${files.ecgFile.nameWithoutExtension}_${rate}Hz.csv")
+        try {
+            UniformEcgExport.convert(files.ecgFile, derived, rate)
+            exportOne(derived, relativePath)
+        } finally { derived.delete() }
         exportOne(files.eventsFile, relativePath)
         return relativePath
     }

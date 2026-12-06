@@ -11,13 +11,15 @@ data class HeartRateLoopConfig(
     val continuousBase: Boolean = false,
     val windowVoting: Boolean = false,
     val qualityGraceSeconds: Int = 0,
+    val metricFeedback: Boolean = false,
+    val metricWarmupSeconds: Int = 0,
     val totalSeconds: Int = 1800
 ) {
     init {
         require(totalSeconds in 30..86400) { "总运行时长须为30秒～24小时" }
         require(qualityGraceSeconds in 0..30)
         require(baselineSeconds in 30..600) { "基线合格时长须为30～600秒" }
-        require(riseBpm.isFinite() && riseBpm in 1.0..50.0) { "触发增量须为1～50 bpm" }
+        require(riseBpm.isFinite() && riseBpm in (if(metricFeedback) 0.01 else 1.0)..50.0) { "触发增量须为1～50 bpm" }
         require(sustainSeconds in 1..30) { "越阈次数须为1～30" }
         require(stimulationSeconds in 1..totalSeconds) { "B刺激时长须大于0，且不超过总运行时长" }
         require(cooldownSeconds in 1..600 && recoverySeconds in 1..60) { "冷却时长须为1～600秒，恢复持续时长须为1～60秒" }
@@ -138,10 +140,10 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         }
         val previousAt = lastSampleAt
         if (previousAt != null && sample.receivedAtMs <= previousAt) return emptyList()
-        if (previousAt != null && sample.receivedAtMs - previousAt > 1500) invalid("ECG 更新中断，重新累计")
+        if (previousAt != null && sample.receivedAtMs - previousAt > (if(config.metricFeedback) 12000 else 1500)) invalid("ECG 更新中断，重新累计")
         lastSampleAt = sample.receivedAtMs
         val hr = sample.heartRate
-        if (sample.qualityIssue != null || hr == null || !hr.isFinite() || hr !in 30.0..200.0) {
+        if (sample.qualityIssue != null || hr == null || !hr.isFinite() || (!config.metricFeedback && hr !in 30.0..200.0)) {
             invalid(sample.qualityIssue ?: "心率无效")
             if (qualityInvalidSince == null) qualityInvalidSince = nowMs
             val outputPhase = phase in setOf(HeartRateLoopPhase.STARTING, HeartRateLoopPhase.STIMULATING,
@@ -153,7 +155,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         when (phase) {
             HeartRateLoopPhase.BASELINE -> {
                 lastBaselineGoodAt?.let { previous ->
-                    baselineValidMs += (sample.receivedAtMs - previous).coerceIn(0, 1500)
+                    baselineValidMs += (sample.receivedAtMs - previous).coerceIn(0, if(config.metricFeedback) 12000 else 1500)
                 }
                 lastBaselineGoodAt = sample.receivedAtMs
                 baselineValues += hr
@@ -229,8 +231,8 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
             return if (nowMs >= deadlineMs) fault("基础刺激 A 确认超时", nowMs) else emptyList()
         }
         val freshAt = lastSampleAt
-        if ((freshAt == null && nowMs - sessionAt > 12000) ||
-            (freshAt != null && nowMs - freshAt > 3000)) return fault("ECG 断流或连续无效", nowMs)
+        if ((freshAt == null && nowMs - sessionAt > (if(config.metricFeedback) (config.metricWarmupSeconds + 15L) * 1000 else 12000)) ||
+            (freshAt != null && nowMs - freshAt > (if(config.metricFeedback) 12000 else 3000))) return fault("ECG 断流或连续无效", nowMs)
         if (phase == HeartRateLoopPhase.STARTING && nowMs >= deadlineMs) return fault("刺激启动确认超时", nowMs)
         if (phase == HeartRateLoopPhase.STIMULATING && nowMs >= deadlineMs) {
             if (config.continuousBase) {

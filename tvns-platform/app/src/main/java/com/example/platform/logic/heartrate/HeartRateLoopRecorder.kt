@@ -14,7 +14,7 @@ class HeartRateLoopRecorder(context: Context, config: HeartRateLoopConfig, mode:
     init {
         check(file.parentFile!!.mkdirs() || file.parentFile!!.isDirectory)
         writer = file.bufferedWriter(Charsets.UTF_8)
-        writer.write("wall_time_ms,monotonic_ms,event,phase,sequence,ecg_received_ms,hr_bpm,rmssd_60s_ms,baseline_bpm,trigger_bpm,trigger_count,quality,detail,rmssd_status,successful_triggers,total_remaining_seconds,end_reason,raw_hr_bpm,observed_rr_ms,hr_estimator_status,latest_beat_sample_200hz\n")
+        writer.write("wall_time_ms,monotonic_ms,event,phase,sequence,ecg_received_ms,feedback_value,rmssd_60s_ms,baseline_value,trigger_value,trigger_count,quality,detail,rmssd_status,successful_triggers,total_remaining_seconds,end_reason,raw_hr_bpm,observed_rr_ms,hr_estimator_status,latest_beat_sample_200hz\n")
         write("CONFIG $config; mode=$mode; level=$level", null, HeartRateLoop(config))
     }
     @Synchronized fun write(event: String, sample: TriggerEcgSample?, engine: HeartRateLoop) {

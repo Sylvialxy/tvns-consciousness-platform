@@ -17,7 +17,9 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     private var selectedId: Int? = null
     private var lastParam: StimParam? = null
     private var loopOwner: Any? = null
-    val isLoopOwned get() = loopOwner != null
+    val isLoopOwned get() = loopOwner != null || currentControlActive
+    private var currentControlActive = false
+    private var currentControlEpoch = -1L
     private val parameterSessions = mutableSetOf<Any>()
     val message = MutableStateFlow("SJ01 设备状态未知")
     val status = bluetoothClient.statusFlow
@@ -30,11 +32,12 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     private var lastTimeSync: String? = null
 
     private fun requireEditable() {
-        check(bluetoothClient.isReady && loopOwner==null) { "设备未就绪或正在闭环中，不能修改设备模式" }
+        check(bluetoothClient.isReady && loopOwner==null && !currentControlActive) { "设备未就绪或正在闭环中，不能修改设备模式" }
     }
     suspend fun deviceSnapshot():DeviceSnapshot = connectionTransaction {
         check(bluetoothClient.isReady) { "刺激设备未连接" }
         val state=readStatus()
+        if(bluetoothClient.connectedDeviceName == "SJ01-Air-V3") return@connectionTransaction DeviceSnapshot(state,null,null,null,null,null,System.currentTimeMillis(),null)
         val sn=request(0x57,byteArrayOf(0))
         val serial=if(sn.size>=2 && sn[0].toInt()==0 && sn[1].toInt()==0)
             sn.drop(2).toByteArray().toString(Charsets.US_ASCII).ifEmpty { null } else null
@@ -98,7 +101,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         scope.launch {
             while (isActive) {
                 delay(500)
-                if (bluetoothClient.isReady && mutex.tryLock()) {
+                if (bluetoothClient.isReady && !currentControlActive && mutex.tryLock()) {
                     var task: Sj01MaintenanceSchedule.Task? = null
                     try {
                         val generation = bluetoothClient.connectionGeneration
@@ -139,6 +142,10 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         }
     }
     private suspend fun request(cmd: Int, data: ByteArray = byteArrayOf(), length: Int = -1): ByteArray {
+        if(bluetoothClient.connectedDeviceName == "SJ01-Air-V3") {
+            if(cmd == 0x59) require(data.isNotEmpty() && (data[0].toInt() and 255) in 0..5) { "3.3.1仅支持0x59/00～05，不支持毫安设置命令" }
+            require(cmd in setOf(0x10,0x13,0x35,0x55,0x59)) { "空军版3.3.1交接协议未定义命令0x${cmd.toString(16)}，已阻止发送" }
+        }
         val epoch = currentCoroutineContext()[Sj01ConnectionEpoch]
             ?: Sj01ConnectionEpoch(bluetoothClient.connectionGeneration)
         epoch.verify(bluetoothClient.connectionGeneration)
@@ -173,6 +180,18 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         readStatus() to modes()
     }
     private suspend fun modes(): List<Sj01Mode> {
+        if(bluetoothClient.connectedDeviceName == "SJ01-Air-V3") {
+            val state=readStatus()
+            return listOf(1,2).map { id ->
+                val data=request(0x35,byteArrayOf(id.toByte()))
+                require(data.size>1) { "空军版模式${id}读取失败，结果码${data.firstOrNull()?.toInt()}" }
+                val json=JSONObject(data.toString(Charsets.UTF_8))
+                val duration=if(json.has("dur")) json.getInt("dur") else if(state.modeId==id) state.totalSeconds/60 else 0
+                val values=json.keys().asSequence().filter { it !in setOf("id","dur","dur_sec") }
+                    .associateWith { json.getDouble(it) }
+                Sj01Mode(id,json.optInt("type",0),json.optInt("flags",0),duration,values)
+            }
+        }
         require(bluetoothClient.mtu >= 184) { "模式操作需要 MTU≥184，请重新连接" }
         val summary = request(0x34)
         require(summary.isNotEmpty())
@@ -327,7 +346,8 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 result(0x13,byteArrayOf(mode.id.toByte()),2);valid()
                 result(0x11,Sj01Protocol.intensity(0),2);valid()
                 result(0x12,Sj01Protocol.control(true,mode.id),12);valid()
-                val state=readStatus();valid()
+                val state=readStatus()
+        valid()
                 check(state.state==TherapyState.RUNNING && state.modeId==mode.id && state.intensity==0) { "模式已保存，但零档启动未确认" }
             }
             message.value="模式 ${mode.id} 已保存并回读"+if(start) "，0档运行" else ""
@@ -367,7 +387,31 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
     }
     data class LoopLease(val token: Any, val modeId: Int, val modeDescription: String, val connectionEpoch: Long)
 
+    suspend fun openCurrentControl() = connectionTransaction {
+        check(loopOwner == null && !currentControlActive) { "请先结束当前控制" }
+        check(bluetoothClient.isReady) { "设备尚未就绪" }
+        check(bluetoothClient.connectedDeviceName == "SJ01-Air-V3") { "毫安控制仅适用于SJ01-Air-V3；旧设备请使用档位" }
+        currentControlEpoch = bluetoothClient.connectionGeneration
+        currentControlActive = true
+    }
+    suspend fun currentRequest(data: ByteArray): AirCurrentProtocol.Status = connectionTransaction {
+        check(currentControlActive && loopOwner == null && currentControlEpoch == bluetoothClient.connectionGeneration) { "电流控制连接已失效，请退出后重连" }
+        val reply = AirCurrentProtocol.decode(request(0x59, data, 11), data[0].toInt() and 255)
+        check(reply.result == 0 || (reply.op == 1 && reply.result == 6)) { "电流操作${reply.op}被拒绝，结果码${reply.result}" }
+        reply
+    }
+    fun closeCurrentControl() {
+        scope.launch {
+            try {
+                if(currentControlActive && currentControlEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady)
+                    currentRequest(byteArrayOf(4))
+            } catch(e:Exception) { android.util.Log.e("SJ01", "释放电流控制未确认；请检查设备已停止", e) }
+            finally { currentControlActive = false; currentControlEpoch = -1 }
+        }
+    }
     suspend fun acquireLoop(): LoopLease = connectionTransaction {
+        check(bluetoothClient.connectedDeviceName != "SJ01-Air-V3") { "空军版3.3.1当前仅接入手动DAC限时控制；现有闭环启停接口未在交接协议定义" }
+        check(!currentControlActive) { "请先退出原始码控制" }
         check(loopOwner == null && bluetoothClient.isReady) { "设备正忙或尚未就绪" }
         val state = readStatus()
         check(state.state == TherapyState.IDLE) { "请先停止已有疗程" }
