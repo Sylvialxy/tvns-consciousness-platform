@@ -37,7 +37,7 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="心率触发闭环联调"
+                    android:text="指标反馈闭环联调"
                     android:textSize="20sp"
                     android:textStyle="bold"
                     android:textColor="#FFFFFF" />

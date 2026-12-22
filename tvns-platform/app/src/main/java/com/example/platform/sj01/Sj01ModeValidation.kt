@@ -12,7 +12,7 @@ object Sj01ModeValidation {
         values.forEach { (key, value) -> require(value.isFinite() && value >= 0) { "$key 必须为非负有限数值" } }
         values.filterKeys { it !in setOf("freq", "bfreq") }.values.forEach { require(it == floor(it)) { "除载波频率和簇频率外，参数必须填写整数" } }
         require(v("freq") in 0.1..9000.0 && kotlin.math.abs(v("freq") * 10 - kotlin.math.round(v("freq") * 10)) < 0.00001) { "频率必须在0.1～9000 Hz范围内，步进为0.1 Hz" }
-        require(v("pw") in 50.0..5000000.0) { "脉宽超出设备范围" }
+        require(v("pw") in 50.0..5000000.0) { "脉宽须为50～5,000,000 μs" }
         require(v("flags") in 0.0..3.0 && v("hold") in 0.0..1.0 && v("uni") in 0.0..1.0)
         for (key in listOf("settle", "dead", "stag")) require(v(key) == 0.0 || v(key) in 50.0..1000000.0)
         require(v("bn") in 0.0..1000.0) { "簇内周期数必须为0～1000，0表示关闭簇" }

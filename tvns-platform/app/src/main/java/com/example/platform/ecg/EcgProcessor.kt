@@ -791,11 +791,11 @@ object EcgProcessor {
         val lfHfRatio = if (hfPower > 0.00001) lfPower / hfPower else 0.0
 
         return HrvFrequencyMetrics(
-            formatTwoDecimals(totalPower),
-            formatTwoDecimals(vlfPower),
-            formatTwoDecimals(lfPower),
-            formatTwoDecimals(hfPower),
-            formatTwoDecimals(lfHfRatio)
+            totalPower,
+            vlfPower,
+            lfPower,
+            hfPower,
+            lfHfRatio
         )
     }
 

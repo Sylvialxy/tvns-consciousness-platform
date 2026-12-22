@@ -112,6 +112,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.platform.logic.heartrate.MetricTimingSettings.load(this)
         setContentView(R.layout.activity_main)
         // 保持屏幕常亮
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -344,7 +345,8 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     private fun connectWristbandDevice() {
         val requiredPermissions = arrayOf(
             Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.ACCESS_FINE_LOCATION
         )
         if (requiredPermissions.any {
                 ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -355,6 +357,18 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         }
         if (!wristbandClient.isBluetoothEnabled()) {
             Toast.makeText(this, "请先打开蓝牙", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val locationManager=getSystemService(android.content.Context.LOCATION_SERVICE) as android.location.LocationManager
+        if(!locationManager.isLocationEnabled) {
+            android.app.AlertDialog.Builder(this).setTitle("请开启定位开关")
+                .setMessage("完整蓝牙扫描需要位置权限和定位开关。App不读取GPS位置，此权限用于避免腕表广播被系统过滤。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("去设置") { _,_ -> startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                .show().apply {
+                    getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(android.graphics.Color.parseColor("#1D4ED8"))
+                    getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(android.graphics.Color.parseColor("#475569"))
+                }
             return
         }
         wristbandClient.searchDevice()
@@ -401,6 +415,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         if (turnOn) {
             try {
                 deviceViewModel.resetWristbandCollectionStatistics()
+                mainViewModel.repository.clearData()
                 val files = wristbandRecorder.start()
                 if (wristbandClient.startCollection()) {
                     wristbandRecorder.writeEvent("COLLECTION_START", "WRISTBAND", "COMMAND_SUBMITTED", "")
@@ -457,7 +472,8 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         val requiredPermissions = arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_CONNECT
+                Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.ACCESS_FINE_LOCATION
         )
 
         val allPermissionsGranted = requiredPermissions.all {

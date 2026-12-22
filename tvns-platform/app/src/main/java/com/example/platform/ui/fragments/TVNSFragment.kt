@@ -55,6 +55,7 @@ class TVNSFragment : Fragment(R.layout.fragment_tvns) {
         strategyStatus=TextView(requireContext()).apply { textSize=14f;setTextColor(Color.rgb(29,78,216));setPadding(0,10,0,10) }
         strategyRecords=TextView(requireContext()).apply { textSize=12f;visibility=View.GONE;setTextColor(Color.rgb(71,85,105)) }
         strategyStatus.maxLines=3
+        details.addView(com.example.platform.ui.widgets.LiveMetricsView(this),0)
         details.addView(strategyStatus)
         val tools=android.widget.LinearLayout(requireContext())
         fun tool(title:String)=MaterialButton(requireContext()).apply {

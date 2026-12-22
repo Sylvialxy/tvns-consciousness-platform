@@ -11,13 +11,18 @@ data class HeartRateLoopConfig(
     val continuousBase: Boolean = false,
     val windowVoting: Boolean = false,
     val qualityGraceSeconds: Int = 0,
-    val totalSeconds: Int = 1800
+    val totalSeconds: Int = 1800,
+    val metric: FeedbackMetric = FeedbackMetric.HEART_RATE,
+    val falling: Boolean = false,
+    val initialWindowBaseline: Boolean = false,
+    val metricWindowSeconds: Int = metric.warmupSeconds,
+    val metricIntervalSeconds: Int = metric.intervalSeconds
 ) {
     init {
         require(totalSeconds in 30..86400) { "总运行时长须为30秒～24小时" }
         require(qualityGraceSeconds in 0..30)
         require(baselineSeconds in 30..600) { "基线合格时长须为30～600秒" }
-        require(riseBpm.isFinite() && riseBpm in 1.0..50.0) { "触发增量须为1～50 bpm" }
+        require(riseBpm.isFinite() && riseBpm > 0 && (metric != FeedbackMetric.HEART_RATE || riseBpm in 1.0..50.0)) { "触发变化量须大于0；心率为1～50 bpm" }
         require(sustainSeconds in 1..30) { "越阈次数须为1～30" }
         require(stimulationSeconds in 1..totalSeconds) { "B刺激时长须大于0，且不超过总运行时长" }
         require(cooldownSeconds in 1..600 && recoverySeconds in 1..60) { "冷却时长须为1～600秒，恢复持续时长须为1～60秒" }
@@ -35,13 +40,19 @@ data class TriggerEcgSample(
     val rawHeartRate: Double? = heartRate,
     val observedRrMs: List<Double> = emptyList(),
     val heartRateStatus: String? = null,
-    val latestBeatSample: Long? = null
+    val latestBeatSample: Long? = null,
+    val rmssdUpdatedAtMs: Long = 0,
+    val nuHf: Double? = null,
+    val lfHf: Double? = null,
+    val frequencyUpdatedAtMs: Long = 0,
+    val lfHfUpdatedAtMs: Long = frequencyUpdatedAtMs,
+    val heartRateUpdatedAtMs: Long = receivedAtMs
 )
 
 enum class HeartRateLoopPhase(val label: String) {
-    IDLE("未启动"), MANUAL("硬件手动接管，自动策略暂停"), PREPARING("等待基础刺激 A 确认"), RETURNING("等待恢复基础刺激 A"), BASELINE("采集基线"), ARMED("等待心率升高"),
+    IDLE("未启动"), MANUAL("硬件手动接管，自动策略暂停"), PREPARING("等待基础刺激 A 确认"), RETURNING("等待恢复基础刺激 A"), BASELINE("采集基线"), ARMED("等待指标越阈"),
     STARTING("等待刺激启动确认"), STIMULATING("刺激中"),
-    STOPPING("等待停止确认"), COOLDOWN("A 模式运行 · 再触发锁定"), RECOVERY("A 模式运行 · 等待心率恢复"),
+    STOPPING("等待停止确认"), COOLDOWN("A 模式运行 · 再触发锁定"), RECOVERY("A 模式运行 · 等待指标恢复"),
     STOPPED("已停止"), ERROR("异常，请检查设备")
 }
 
@@ -77,6 +88,9 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         private set
     private var sessionAt = 0L
     private var lastSequence = -1L
+    private var lastMetricAt = -1L
+    val triggerThreshold: Double? get() = baseline?.let { it + (if (config.falling) -1 else 1) * config.riseBpm }
+    fun isBeyond(value: Double, delta: Double) = baseline?.let { (value - it) * (if(config.falling) -1 else 1) >= delta } ?: false
     private var lastSampleAt: Long? = null
     private var lastBaselineGoodAt: Long? = null
     private var baselineValidMs = 0L
@@ -97,9 +111,9 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         baselineValues.clear(); lastBaselineGoodAt = null; baselineValidMs = 0; aboveSince = null; recoveredSince = null
         votes.clear()
         qualityInvalidSince = null
-        lastSequence = -1; lastSampleAt = null
+        lastSequence = -1; lastMetricAt = -1; lastSampleAt = null
         sessionAt = nowMs; deadlineMs = if (config.continuousBase) nowMs + 15000 else 0; failure = null; stoppingSession = false
-        detail = "等待至少 5 秒连续 ECG，然后采集静息基线"
+        detail = "等待约${config.metricWindowSeconds}秒有效 ECG 窗口，然后累计${config.metric.label}基线"
     }
 
     fun baseConfirmed(nowMs: Long) {
@@ -140,9 +154,10 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         if (previousAt != null && sample.receivedAtMs <= previousAt) return emptyList()
         if (previousAt != null && sample.receivedAtMs - previousAt > 1500) invalid("ECG 更新中断，重新累计")
         lastSampleAt = sample.receivedAtMs
-        val hr = sample.heartRate
-        if (sample.qualityIssue != null || hr == null || !hr.isFinite() || hr !in 30.0..200.0) {
-            invalid(sample.qualityIssue ?: "心率无效")
+        val hr = config.metric.value(sample)
+        val metricAt = config.metric.updatedAt(sample)
+        if (sample.qualityIssue != null || hr == null || !hr.isFinite() || (config.metric != FeedbackMetric.HEART_RATE && metricAt <= 0) || nowMs - metricAt !in 0..(config.metricIntervalSeconds * 2000L + 1500)) {
+            invalid(sample.qualityIssue ?: "等待有效${config.metric.label}（约${config.metricWindowSeconds}秒窗口）")
             if (qualityInvalidSince == null) qualityInvalidSince = nowMs
             val outputPhase = phase in setOf(HeartRateLoopPhase.STARTING, HeartRateLoopPhase.STIMULATING,
                 HeartRateLoopPhase.RETURNING, HeartRateLoopPhase.COOLDOWN, HeartRateLoopPhase.RECOVERY)
@@ -150,12 +165,21 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
                 fault("ECG 持续质控失败 ${config.qualityGraceSeconds} 秒", nowMs) else emptyList()
         }
         qualityInvalidSince = null
+        if (metricAt <= lastMetricAt) return emptyList()
+        lastMetricAt = metricAt
         when (phase) {
             HeartRateLoopPhase.BASELINE -> {
                 lastBaselineGoodAt?.let { previous ->
-                    baselineValidMs += (sample.receivedAtMs - previous).coerceIn(0, 1500)
+                    baselineValidMs += (metricAt - previous).coerceIn(0, config.metricIntervalSeconds * 1500L)
                 }
-                lastBaselineGoodAt = sample.receivedAtMs
+                lastBaselineGoodAt = metricAt
+                if (config.initialWindowBaseline && config.metric != FeedbackMetric.HEART_RATE) {
+                    baseline = hr
+                    baselineProgressSeconds = config.baselineSeconds
+                    phase = HeartRateLoopPhase.ARMED
+                    detail = "首个合格${config.metric.label}窗口已建立基线，等待后续新结果越阈"
+                    return emptyList()
+                }
                 baselineValues += hr
                 baselineProgressSeconds = (baselineValidMs / 1000).toInt()
                 if (baselineProgressSeconds >= config.baselineSeconds) {
@@ -168,12 +192,12 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
             HeartRateLoopPhase.ARMED -> {
                 if (config.windowVoting) {
                     val at = sample.receivedAtMs
-                    while (votes.isNotEmpty() && at - votes.first().first >= (config.sustainSeconds + 2) * 1000L) votes.removeFirst()
-                    if (votes.isNotEmpty() && at - votes.last().first < 800) return emptyList()
-                    val high = hr >= baseline!! + config.riseBpm
+                    while (votes.isNotEmpty() && at - votes.first().first >= (config.sustainSeconds + 2) * config.metricIntervalSeconds * 1000L) votes.removeFirst()
+                    if (votes.isNotEmpty() && at - votes.last().first < config.metricIntervalSeconds * 800L) return emptyList()
+                    val high = isBeyond(hr, config.riseBpm)
                     votes.addLast(at to high)
                     sustainedSeconds = votes.count { it.second }
-                    detail = "最近 ${config.sustainSeconds + 2} 秒：合格 ${votes.size} 次，越阈 $sustainedSeconds / ${config.sustainSeconds} 次"
+                    detail = "最近 ${(config.sustainSeconds + 2) * config.metricIntervalSeconds} 秒：合格 ${votes.size} 次，越阈 $sustainedSeconds / ${config.sustainSeconds} 次"
                     if (high && votes.size >= config.sustainSeconds + 1 && sustainedSeconds >= config.sustainSeconds) {
                         votes.clear()
                         phase = HeartRateLoopPhase.STARTING; deadlineMs = nowMs + 15000; triggerCount++
@@ -182,10 +206,10 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
                     }
                     return emptyList()
                 }
-                if (hr >= baseline!! + config.riseBpm) {
+                if (isBeyond(hr, config.riseBpm)) {
                     if (aboveSince == null) aboveSince = sample.receivedAtMs
                     sustainedSeconds = ((sample.receivedAtMs - aboveSince!!) / 1000).toInt()
-                    detail = "心率越阈 $sustainedSeconds / ${config.sustainSeconds} 秒"
+                    detail = "${config.metric.label}越阈 $sustainedSeconds / ${config.sustainSeconds} 秒"
                     if (sustainedSeconds >= config.sustainSeconds) {
                         phase = HeartRateLoopPhase.STARTING
                         deadlineMs = nowMs + 15000
@@ -195,21 +219,21 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
                     }
                 } else {
                     aboveSince = null; sustainedSeconds = 0
-                    detail = "等待心率达到 ${baseline!! + config.riseBpm} bpm"
+                    detail = "等待${config.metric.label}达到 ${triggerThreshold} ${config.metric.unit}"
                 }
             }
             HeartRateLoopPhase.RECOVERY -> {
-                if (hr <= baseline!! + config.recoveryBpm) {
+                if (!isBeyond(hr, config.recoveryBpm) || hr == baseline!! + (if(config.falling) -1 else 1) * config.recoveryBpm) {
                     if (recoveredSince == null) recoveredSince = sample.receivedAtMs
                     if (sample.receivedAtMs - recoveredSince!! >= config.recoverySeconds * 1000L) {
                         phase = HeartRateLoopPhase.ARMED
                         votes.clear()
                         aboveSince = null; sustainedSeconds = 0
-                        detail = "心率已恢复，允许下一次触发"
+                        detail = "${config.metric.label}已恢复，允许下一次触发"
                     }
                 } else {
                     recoveredSince = null
-                    detail = "等待心率降至 ${baseline!! + config.recoveryBpm} bpm"
+                    detail = "等待${config.metric.label}恢复至基线附近"
                 }
             }
             else -> {}
@@ -245,7 +269,7 @@ class HeartRateLoop(val config: HeartRateLoopConfig) {
         if (phase == HeartRateLoopPhase.COOLDOWN && nowMs >= deadlineMs) {
             phase = HeartRateLoopPhase.RECOVERY
             recoveredSince = null
-            detail = "冷却结束，等待心率恢复"
+            detail = "冷却结束，等待指标恢复"
         }
         return emptyList()
     }

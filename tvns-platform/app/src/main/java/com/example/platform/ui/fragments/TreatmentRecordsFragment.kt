@@ -24,6 +24,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
+    private var exporting=false
     private lateinit var emptyText: TextView
     private lateinit var recordsScroll: NestedScrollView
     private lateinit var recordsContainer: LinearLayout
@@ -104,24 +105,52 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
             Toast.makeText(requireContext(), "记录文件不完整", Toast.LENGTH_SHORT).show()
             return
         }
-        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val path = WristbandCsvExporter(requireContext().applicationContext).export(
-                    WristbandSessionFiles(sessionId, ecgFile, eventsFile)
-                )
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(requireContext(), "已导出到 " + path, Toast.LENGTH_LONG).show()
+        if(exporting) { Toast.makeText(requireContext(),"正在导出，请稍候",Toast.LENGTH_SHORT).show();return }
+        val settings=com.example.platform.wristband.WristbandOutputSettings(requireContext())
+        val rates=intArrayOf(250,125,500,1000)
+        var selected=rates.indexOf(settings.rateHz)
+        val chooser=MaterialAlertDialogBuilder(requireContext()).setTitle("选择导出采样率")
+            .setSingleChoiceItems(rates.map { if(it==250) "原始采样率（250 Hz，不重采样）" else "$it Hz" }.toTypedArray(),selected) { _,index -> selected=index }
+            .setNegativeButton("取消",null)
+            .setPositiveButton("开始导出") { _,_ ->
+                val rate=rates[selected]
+                val appContext=requireContext().applicationContext
+                exporting=true
+                val progress=MaterialAlertDialogBuilder(requireContext()).setTitle("正在导出 $rate Hz")
+                    .setMessage("正在重采样并写入下载目录。大文件可能需要较长时间，请稍候。")
+                    .setCancelable(false).show()
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        val path=withContext(Dispatchers.IO) {
+                            WristbandCsvExporter(appContext).export(WristbandSessionFiles(sessionId,ecgFile,eventsFile),rate)
+                        }
+                        progress.dismiss()
+                        val result=MaterialAlertDialogBuilder(requireContext()).setTitle("导出完成 · $rate Hz")
+                            .setMessage(if(rate==250) "原始CSV已直接复制（未重采样）：$path\n250 Hz / 4 ms" else "保存位置：$path\n\n验证：ECG文件的 output_rate_hz 应为 $rate；相邻 estimated_time_ms 相差约 ${1000.0/rate} ms。原始采样率 source_rate_hz 为250。")
+                            .setPositiveButton("知道了",null).show()
+                        tintRecordDialog(result)
+                    } catch(error:Exception) {
+                        progress.dismiss()
+                        if(isAdded) {
+                            val result=MaterialAlertDialogBuilder(requireContext()).setTitle("导出未完成")
+                                .setMessage(error.message ?: "请重试，原始记录仍保留")
+                                .setPositiveButton("知道了",null).show()
+                            tintRecordDialog(result)
+                        }
+                    } finally { exporting=false;progress.dismiss() }
                 }
-            } catch (error: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(requireContext(), "导出失败：" + error.message, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+            }.show()
+        tintRecordDialog(chooser)
+    }
+
+    private fun tintRecordDialog(dialog: androidx.appcompat.app.AlertDialog) {
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)?.setTextColor(android.graphics.Color.parseColor("#475569"))
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setTextColor(android.graphics.Color.parseColor("#1D4ED8"))
     }
 
     private fun confirmDelete(directory: File) {
-        MaterialAlertDialogBuilder(requireContext())
+        if(exporting) { Toast.makeText(requireContext(),"请等待导出完成后再删除",Toast.LENGTH_SHORT).show();return }
+        val dialog=MaterialAlertDialogBuilder(requireContext())
             .setTitle("删除治疗记录")
             .setMessage("将删除 App 内保存的 ECG 和事件数据。下载目录中已经导出的副本不会被删除。")
             .setNegativeButton("取消", null)
@@ -131,6 +160,8 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
                     refreshRecords()
                 } else Toast.makeText(requireContext(), "删除失败", Toast.LENGTH_SHORT).show()
             }.show()
+        tintRecordDialog(dialog)
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setTextColor(android.graphics.Color.parseColor("#B91C1C"))
     }
 
     private fun sessionRoot(): File = File(

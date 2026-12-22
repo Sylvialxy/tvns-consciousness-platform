@@ -1,42 +1,49 @@
 package com.example.platform.ecg
 
 import com.example.platform.logic.heartrate.TriggerEcgSample
+import com.example.platform.logic.heartrate.FeedbackMetric
 import java.util.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** Receives the existing 200 Hz filtered/resampled wrist ECG stream in packet order. */
 class TriggerEcgAnalyzer {
+    private val rmssdTiming get() = FeedbackMetric.RMSSD
+    private val hrTiming get() = FeedbackMetric.HEART_RATE
     private val buffer = ArrayDeque<Double>()
     private val invalidSource = ArrayDeque<Boolean>()
     private var sampleCount = 0
     private var sequence = 0L
     private var cachedRmssd: Double? = null
     private var rmssdCounter = 0
+    private var rmssdUpdatedAtMs = 0L
     private var totalSamples = 0L
+    private var publishedHr: Double? = null
+    private var hrUpdatedAtMs=0L
     private val heartRateEstimator = TemporalHeartRateEstimator()
 
     @Synchronized fun reset() {
         buffer.clear(); invalidSource.clear(); sampleCount = 0; cachedRmssd = null; rmssdCounter = 0
-        totalSamples = 0; heartRateEstimator.reset()
+        publishedHr=null;hrUpdatedAtMs=0
+        totalSamples = 0; rmssdUpdatedAtMs = 0; heartRateEstimator.reset()
         // Sequence remains monotonic across collection gaps and resets.
     }
     @Synchronized fun accept(samples: DoubleArray, receivedAtMs: Long, sourceIssue: String? = null): TriggerEcgSample? {
         samples.forEach { buffer.addLast(it); invalidSource.addLast(sourceIssue != null || !it.isFinite()) }
-        while (buffer.size > 200 * 60) { buffer.removeFirst(); invalidSource.removeFirst() }
+        while (buffer.size > 200 * maxOf(rmssdTiming.warmupSeconds,hrTiming.warmupSeconds+6)) { buffer.removeFirst(); invalidSource.removeFirst() }
         sampleCount += samples.size
         totalSamples += samples.size
         if (sampleCount < 200) return null
         sampleCount %= 200
         sequence++
-        if (buffer.size < 200 * 5) return TriggerEcgSample(sequence, receivedAtMs, null, null,
-            "等待 5 秒连续 ECG", "等待 60 秒 ECG 窗口")
+        if (buffer.size < 200 * hrTiming.warmupSeconds) return TriggerEcgSample(sequence, receivedAtMs, null, null,
+            "等待 ${hrTiming.warmupSeconds} 秒连续 ECG", "等待 ${rmssdTiming.warmupSeconds} 秒 ECG 窗口")
         val data = buffer.toDoubleArray()
-        val short = data.takeLast(200 * 5).toDoubleArray()
+        val short = data.takeLast(200 * hrTiming.warmupSeconds).toDoubleArray()
         // Reuse up to ten seconds of observed beats so a brief noisy portion
         // need not erase the rate. Still refresh every second; do not synthesize RR.
-        val context = data.takeLast(200 * 11).toDoubleArray()
-        val offset = (context.size - 200 * 10).coerceAtLeast(0)
+        val context = data.takeLast(200 * (hrTiming.warmupSeconds + 1)).toDoubleArray()
+        val offset = (context.size - 200 * (hrTiming.warmupSeconds)).coerceAtLeast(0)
         val peaksShort = TriggerRPeakDetector.detect(context).filter { it >= offset }
         val rr = peaksShort.zipWithNext { a, b -> (b - a) * 5.0 }
         val normal = rr.filter { it in 300.0..2000.0 }
@@ -56,12 +63,14 @@ class TriggerEcgAnalyzer {
             else -> null
         }
         rmssdCounter++
-        if (issue == null && buffer.size >= 200 * 60 && (cachedRmssd == null || rmssdCounter >= 5)) {
+        if (issue == null && buffer.size >= 200 * rmssdTiming.warmupSeconds && (cachedRmssd == null || rmssdCounter >= rmssdTiming.intervalSeconds)) {
             rmssdCounter = 0
-            val peaks = TriggerRPeakDetector.detectLocally(data)
+            rmssdUpdatedAtMs = receivedAtMs
+            val windowData = data.takeLast(200 * rmssdTiming.warmupSeconds).toDoubleArray()
+            val peaks = TriggerRPeakDetector.detectLocally(windowData)
             val longRR = peaks.zipWithNext { a, b -> (b - a) * 5.0 }
             val badPrefix = IntArray(data.size + 1)
-            invalidSource.forEachIndexed { i, bad -> badPrefix[i + 1] = badPrefix[i] + if (bad) 1 else 0 }
+            invalidSource.toList().takeLast(windowData.size).forEachIndexed { i, bad -> badPrefix[i + 1] = badPrefix[i] + if (bad) 1 else 0 }
             // Compare each interval with neighbouring observed intervals, not
             // one minute-wide median that labels a gradual HR change as artifact.
             val valid = longRR.mapIndexed { index, interval ->
@@ -77,7 +86,7 @@ class TriggerEcgAnalyzer {
             }
             val first = valid.indexOfFirst { it }
             val last = valid.indexOfLast { it }
-            val covered = first >= 0 && (peaks[last + 1] - peaks[first]) >= 200 * 40
+            val covered = first >= 0 && (peaks[last + 1] - peaks[first]) >= 200 * (rmssdTiming.warmupSeconds * 2 / 3)
             cachedRmssd = if (valid.isNotEmpty() && valid.count { it }.toDouble() / valid.size >= 0.70 &&
                 covered && differences.size >= 20) sqrt(differences.map { it * it }.average()) else null
         }
@@ -92,14 +101,18 @@ class TriggerEcgAnalyzer {
         val tracked = heartRateEstimator.accept(if (issue == null && beatFresh) rawHeartRate else null, receivedAtMs, latestBeat)
         val outputIssue = issue ?: if (!beatFresh) "等待新的心搏" else if (tracked.heartRate == null) tracked.status else null
         val rmssdStatus = when {
-            data.size < 200 * 60 -> "等待 60 秒 ECG 窗口"
+            data.size < 200 * rmssdTiming.warmupSeconds -> "等待 ${rmssdTiming.warmupSeconds} 秒 ECG 窗口"
             issue != null -> "当前 ECG 质控未通过"
-            cachedRmssd == null -> "60秒内需70%合格RR、20对相邻RR且覆盖40秒"
+            cachedRmssd == null -> "${rmssdTiming.warmupSeconds}秒窗口内需70%合格RR、20对相邻RR，覆盖窗口的三分之二"
             else -> null
         }
+        if(outputIssue!=null) publishedHr=null
+        else if(publishedHr==null || receivedAtMs-hrUpdatedAtMs>=hrTiming.intervalSeconds*1000L) {
+            publishedHr=tracked.heartRate;hrUpdatedAtMs=receivedAtMs
+        }
         return TriggerEcgSample(sequence, receivedAtMs,
-            tracked.heartRate, if (issue == null) cachedRmssd else null, outputIssue, rmssdStatus,
-            rawHeartRate, rr, tracked.status, latestBeat)
+            publishedHr, if (issue == null) cachedRmssd else null, outputIssue, rmssdStatus,
+            rawHeartRate, rr, tracked.status, latestBeat, rmssdUpdatedAtMs, heartRateUpdatedAtMs=hrUpdatedAtMs)
     }
 
     private fun middle(values: List<Double>): Double {

@@ -11,6 +11,11 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.bluetooth.BluetoothAdapter
+import androidx.core.content.ContextCompat
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -33,6 +38,13 @@ class WristbandBleClient(
     private val handler = Handler(Looper.getMainLooper())
     private val devices = mutableListOf<BluetoothDevice>()
     private val seenAddresses = mutableSetOf<String>()
+    private val advertisedNames = mutableMapOf<String,String>()
+    private var discoveryReceiver: BroadcastReceiver?=null
+    private val discoverySources=mutableMapOf<String,String>()
+    private var connectionGeneration=0L
+    private var retryCount=0
+    private var connectionStage="CONNECT"
+    private var handshakeTimeout: Runnable?=null
 
     private var scanCallback: ScanCallback? = null
     private var scanDialog: BottomSheetDialog? = null
@@ -80,23 +92,37 @@ class WristbandBleClient(
             return
         }
         stopScan()
+        connectionGeneration++
         devices.clear()
+        advertisedNames.clear()
+        discoverySources.clear()
         seenAddresses.clear()
         showScanDialog()
 
-        val settings = ScanSettings.Builder()
+        val builder=ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+            .setReportDelay(0)
+        if(adapter?.isLeExtendedAdvertisingSupported==true) {
+            builder.setLegacy(false).setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+        }
+        val settings=builder.build()
         scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
-                if (!seenAddresses.add(device.address)) return
-                // 部分固件未在广播包中携带服务 UUID，因此最小联调阶段显示全部有名称设备。
-                val name = result.scanRecord?.deviceName ?: device.name
-                if (name.isNullOrBlank()) return
-                devices.add(device)
-                handler.post { listAdapter?.notifyDataSetChanged() }
-                callback.onWristbandFound(device, result.rssi)
+                val name=result.scanRecord?.deviceName?.takeIf { it.isNotBlank() } ?: device.name?.takeIf { it.isNotBlank() }
+                handler.post {
+                    if(this !== scanCallback) return@post
+                    if(name!=null) advertisedNames[device.address]=name
+                    discoverySources[device.address]="BLE"
+                    // An unnamed first advertisement must not suppress a later scan response.
+                    if(seenAddresses.add(device.address)) devices.add(device)
+                    devices.sortBy { if(advertisedNames[it.address].equals("heart-sensor-a",true)) 0 else 1 }
+                    listAdapter?.notifyDataSetChanged()
+                    callback.onWristbandFound(device,result.rssi)
+                }
+            }
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES,it) }
             }
 
             override fun onScanFailed(errorCode: Int) {
@@ -132,11 +158,15 @@ class WristbandBleClient(
     }
 
     fun disconnect() {
+        connectionGeneration++
+        handshakeTimeout?.let(handler::removeCallbacks)
         stopScan()
         gatt?.disconnect()
     }
 
     fun close() {
+        connectionGeneration++
+        handshakeTimeout?.let(handler::removeCallbacks)
         resetControls()
         stopScan()
         gatt?.close()
@@ -144,7 +174,14 @@ class WristbandBleClient(
         connectedDevice = null
     }
 
-    private fun connect(device: BluetoothDevice) {
+    private fun connect(device: BluetoothDevice, retry: Boolean = false) {
+        if(!WristbandDiscoveryPolicy.supportsGatt(device.type)) {
+            callback.onWristbandError("heart-sensor-a被系统识别为仅经典蓝牙设备，当前腕表接口需要BLE GATT。请核对腕表BLE模式或提供经典蓝牙通信协议。")
+            return
+        }
+        if(!retry) { connectionGeneration++;retryCount=0 }
+        val epoch=connectionGeneration
+        connectionStage="CONNECT"
         stopScan()
         scanDialog?.dismiss()
         closeGattOnly()
@@ -155,13 +192,33 @@ class WristbandBleClient(
         serviceDiscoveryAttempts = 0
         callback.onWristbandStateChanged("正在连接 ${device.name ?: device.address}", false)
         gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        val activeGatt=gatt
+        handshakeTimeout=Runnable {
+            if(epoch==connectionGeneration && gatt===activeGatt && !notificationReady) {
+                closeGattOnly()
+                callback.onWristbandStateChanged("连接超时：$connectionStage",false)
+                callback.onWristbandError("连接超时（$connectionStage），请断开其他App后重启heart-sensor-a")
+            }
+        }.also { handler.postDelayed(it,30000) }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if(gatt !== this@WristbandBleClient.gatt) { gatt.close();return }
             Log.i(TAG, "connection state: status=$status, newState=$newState")
+            if(status==19 && WristbandConnectionPolicy.retryHandshake(status,retryCount,notificationReady,collectionActive)) {
+                val device=connectedDevice
+                val epoch=connectionGeneration
+                retryCount++
+                closeGattOnly()
+                callback.onWristbandStateChanged("GATT19：设备在${connectionStage}阶段断开，重试$retryCount/2",false)
+                if(device!=null) handler.postDelayed({ if(epoch==connectionGeneration) connect(device,true) },1500L*retryCount)
+                return
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                callback.onWristbandError("腕带连接失败：GATT $status")
+                val failedStage=connectionStage
+                closeGattOnly()
+                callback.onWristbandError("腕表连接失败 GATT $status（$failedStage）；如为19，表示设备端断开。请关闭其他连接并重启heart-sensor-a")
                 callback.onWristbandStateChanged("连接失败", false)
                 gatt.close()
                 if (this@WristbandBleClient.gatt === gatt) this@WristbandBleClient.gatt = null
@@ -169,6 +226,8 @@ class WristbandBleClient(
             }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
+                    if(retryCount>0) { discoverServicesOnce(gatt);return }
+                    connectionStage="MTU"
                     callback.onWristbandStateChanged("已连接，正在配置 MTU", false)
                     val mtuRequested = gatt.requestMtu(WristbandProtocol.REQUESTED_MTU)
                     Log.i(TAG, "requestMtu(${WristbandProtocol.REQUESTED_MTU}) submitted=$mtuRequested")
@@ -190,12 +249,15 @@ class WristbandBleClient(
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if(gatt !== this@WristbandBleClient.gatt) return
             Log.i(TAG, "MTU changed: mtu=$mtu, status=$status")
             callback.onWristbandStateChanged("MTU $mtu，正在发现服务", false)
             discoverServicesOnce(gatt)
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if(gatt !== this@WristbandBleClient.gatt) return
+            connectionStage="SERVICES"
             Log.i(TAG, "services discovered: status=$status, count=${gatt.services.size}")
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 callback.onWristbandError("腕带服务发现失败：$status")
@@ -223,6 +285,7 @@ class WristbandBleClient(
                 callback.onWristbandError("腕带通知特征缺少 CCCD")
                 return
             }
+            connectionStage="CCCD"
             descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             if (!gatt.writeDescriptor(descriptor)) callback.onWristbandError("提交通知订阅失败")
         }
@@ -232,6 +295,8 @@ class WristbandBleClient(
             if (descriptor.uuid != WristbandProtocol.CCCD_UUID) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 notificationReady=true
+                connectionStage="READY"
+                handshakeTimeout?.let(handler::removeCallbacks)
                 callback.onWristbandStateChanged("腕带已就绪", true)
                 connectedDevice?.let(callback::onWristbandReady)
                 // Optional clock sync is not inserted into the sampling startup transaction.
@@ -369,7 +434,8 @@ class WristbandBleClient(
 
     @Synchronized
     private fun discoverServicesOnce(targetGatt: BluetoothGatt) {
-        if (targetGatt.device.address != connectedDevice?.address || serviceDiscoveryStarted) return
+        if (targetGatt !== gatt || targetGatt.device.address != connectedDevice?.address || serviceDiscoveryStarted) return
+        connectionStage="SERVICES"
         serviceDiscoveryStarted = true
         serviceDiscoveryAttempts++
         callback.onWristbandStateChanged("正在发现腕带服务", false)
@@ -390,7 +456,7 @@ class WristbandBleClient(
         val list = view.findViewById<ListView>(R.id.lv_devices)
         scanProgress = view.findViewById(R.id.progress_scanning)
         scanStatus = view.findViewById<TextView>(R.id.tv_scan_status).apply { text = "正在搜索腕带..." }
-        listAdapter = DeviceAdapter(context, devices)
+        listAdapter = DeviceAdapter(context, devices,advertisedNames,discoverySources)
         list.adapter = listAdapter
         list.setOnItemClickListener { _, _, position, _ -> connect(devices[position]) }
         view.findViewById<View>(R.id.btn_close).setOnClickListener { scanDialog?.dismiss() }
@@ -401,8 +467,43 @@ class WristbandBleClient(
 
     private val scanTimeout = Runnable {
         stopScan()
-        scanProgress?.visibility = View.INVISIBLE
-        scanStatus?.text = if (devices.isEmpty()) "未找到腕带" else "搜索完成，请选择腕带"
+        if(advertisedNames.values.any { it.equals("heart-sensor-a",true) }) finishScan("已发现heart-sensor-a，请点击连接")
+        else startSystemDiscovery()
+    }
+
+    private fun startSystemDiscovery() {
+        scanStatus?.text="BLE未发现目标，正在使用系统方式搜索腕表（约15秒）"
+        scanProgress?.visibility=View.VISIBLE
+        val receiver=object:BroadcastReceiver() {
+            override fun onReceive(context:Context,intent:Intent) {
+                if(discoveryReceiver!==this) return
+                if(intent.action==BluetoothDevice.ACTION_FOUND || intent.action==BluetoothDevice.ACTION_NAME_CHANGED) {
+                    @Suppress("DEPRECATION") val device=intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                    val name=intent.getStringExtra(BluetoothDevice.EXTRA_NAME) ?: device.name
+                    if(!WristbandDiscoveryPolicy.isTarget(name)) return
+                    advertisedNames[device.address]=name!!
+                    discoverySources[device.address]="系统发现"
+                    if(seenAddresses.add(device.address))devices.add(device)
+                    devices.sortBy { if(WristbandDiscoveryPolicy.isTarget(advertisedNames[it.address])) 0 else 1 }
+                    listAdapter?.notifyDataSetChanged()
+                    scanStatus?.text="已发现heart-sensor-a：${WristbandDiscoveryPolicy.typeLabel(device.type)}"
+                } else if(intent.action==BluetoothAdapter.ACTION_DISCOVERY_FINISHED) finishDiscovery()
+            }
+        }
+        discoveryReceiver=receiver
+        val filter=IntentFilter(BluetoothDevice.ACTION_FOUND).apply {
+            addAction(BluetoothDevice.ACTION_NAME_CHANGED);addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        }
+        ContextCompat.registerReceiver(context,receiver,filter,ContextCompat.RECEIVER_EXPORTED)
+        if(adapter?.startDiscovery()!=true) { finishScan("系统发现未能启动，请退出系统蓝牙搜索页后重试");return }
+        handler.postDelayed(discoveryTimeout,15000)
+    }
+    private val discoveryTimeout=Runnable { finishDiscovery() }
+    private fun finishDiscovery() {
+        val found=devices.firstOrNull { WristbandDiscoveryPolicy.isTarget(advertisedNames[it.address]) }
+        val message=if(found!=null) "已发现heart-sensor-a：${WristbandDiscoveryPolicy.typeLabel(found.type)}"
+            else "未发现heart-sensor-a（BLE及系统发现均已检查），请确认腕表处于可发现状态"
+        finishScan(message)
     }
 
     private fun finishScan(message: String) {
@@ -414,12 +515,20 @@ class WristbandBleClient(
     }
 
     private fun stopScan() {
+        handler.removeCallbacks(discoveryTimeout)
+        discoveryReceiver?.let { receiver ->
+            discoveryReceiver=null
+            runCatching { context.unregisterReceiver(receiver) }
+            if(adapter?.isDiscovering==true) adapter.cancelDiscovery()
+        }
         handler.removeCallbacks(scanTimeout)
         scanCallback?.let { adapter?.bluetoothLeScanner?.stopScan(it) }
         scanCallback = null
     }
 
     private fun closeGattOnly() {
+        handshakeTimeout?.let(handler::removeCallbacks)
+        handshakeTimeout=null
         resetControls()
         gatt?.close()
         gatt = null
@@ -427,22 +536,22 @@ class WristbandBleClient(
         writeCharacteristic = null
     }
 
-    private class DeviceAdapter(private val context: Context, private val devices: List<BluetoothDevice>) : BaseAdapter() {
+    private class DeviceAdapter(private val context: Context, private val devices: List<BluetoothDevice>,private val names: Map<String,String>,private val sources: Map<String,String>) : BaseAdapter() {
         override fun getCount() = devices.size
         override fun getItem(position: Int) = devices[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_bluetooth_device, parent, false)
             val device = devices[position]
-            view.findViewById<TextView>(R.id.tv_device_name).text = device.name ?: "未命名设备"
-            view.findViewById<TextView>(R.id.tv_device_address).text = device.address
+            view.findViewById<TextView>(R.id.tv_device_name).text = names[device.address] ?: device.name ?: "未命名设备"
+            view.findViewById<TextView>(R.id.tv_device_address).text = "${device.address}  ${sources[device.address] ?: ""} / ${WristbandDiscoveryPolicy.typeLabel(device.type)}"
             return view
         }
     }
 
     companion object {
         private const val TAG = "WristbandBleClient"
-        private const val SCAN_DURATION_MS = 10_000L
+        private const val SCAN_DURATION_MS = 20_000L
         private const val MTU_CALLBACK_TIMEOUT_MS = 1_500L
         private const val SERVICE_DISCOVERY_RETRY_MS = 500L
         private const val MAX_SERVICE_DISCOVERY_ATTEMPTS = 5

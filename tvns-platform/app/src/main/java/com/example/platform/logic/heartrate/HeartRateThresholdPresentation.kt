@@ -11,29 +11,30 @@ internal object HeartRateThresholdPresentation {
         val updating: Boolean, val accent: String, val baselineProgress: BaselineProgress? = null)
 
     fun present(engine: HeartRateLoop?, sample: TriggerEcgSample?, now: Long,
-        lastGood: Pair<Long, Double>?): Display {
-        val fresh = sample?.heartRate?.takeIf { it.isFinite() && it in 30.0..200.0 && sample.qualityIssue == null &&
+        lastGood: Pair<Long, Double>?, metric: FeedbackMetric = engine?.config?.metric ?: FeedbackMetric.HEART_RATE): Display {
+        val fresh = sample?.let { metric.value(it) }?.takeIf { sample!!.qualityIssue == null &&
+            now - metric.updatedAt(sample) in 0..(metric.intervalSeconds * 2000L + 1500) &&
             now - sample.receivedAtMs in 0..1500 }
         val cached = lastGood?.takeIf { now - it.first in 0..5000 }?.second
         val rate = fresh ?: cached
-        val target = engine?.baseline?.plus(engine.config.riseBpm)
+        val target = engine?.triggerThreshold
         val updating = fresh == null
         val progress = engine?.takeIf { it.phase == HeartRateLoopPhase.BASELINE }?.let {
             BaselineProgress(it.baselineProgressSeconds.coerceIn(0,it.config.baselineSeconds),it.config.baselineSeconds,updating)
         }
         if (engine == null) return Display(rate, null,
-            if(updating) "等待腕表心率" else "开始闭环后建立触发阈值", updating, "#2563EB")
+            if(updating) "等待腕表${metric.label}" else "开始闭环后建立触发阈值", updating, "#2563EB")
         val remaining = engine?.let { ((it.deadlineMs-now).coerceAtLeast(0)+999)/1000 } ?: 0
         fun n(v: Double) = String.format(Locale.US,"%.1f",v)
         var accent = "#2563EB"
         val status = when (engine.phase) {
-            HeartRateLoopPhase.IDLE -> if(updating) "等待腕表心率" else "开始闭环后建立触发阈值"
+            HeartRateLoopPhase.IDLE -> if(updating) "等待腕表${metric.label}" else "开始闭环后建立触发阈值"
             HeartRateLoopPhase.PREPARING -> "写入 A 参数并启动疗程"
             HeartRateLoopPhase.BASELINE -> "${if(updating) "基线采集暂停" else "基线采集中"} · 还需 ${progress!!.remainingSeconds} 秒有效数据"
             HeartRateLoopPhase.ARMED -> when {
-                updating -> "请保持静止，心率稳定后继续"
+                updating -> "请保持静止，${metric.label}稳定后继续"
                 target == null -> "正在建立触发阈值"
-                fresh!! < target -> "距触发阈值 ${n(target-fresh)} bpm"
+                !engine.isBeyond(fresh!!, engine.config.riseBpm) -> "距触发阈值 ${n(kotlin.math.abs(target-fresh))} ${metric.unit}"
                 else -> {
                     accent = "#D97706"
                     "越阈 ${engine.sustainedSeconds.coerceAtMost(engine.config.sustainSeconds)}/${engine.config.sustainSeconds}" +
@@ -44,7 +45,7 @@ internal object HeartRateThresholdPresentation {
             HeartRateLoopPhase.STIMULATING -> { accent = "#7C3AED"; "B 参数已回读 · 剩余 $remaining 秒" }
             HeartRateLoopPhase.RETURNING -> "正在写回 A 参数"
             HeartRateLoopPhase.COOLDOWN -> "再触发锁定中 · 剩余 $remaining 秒"
-            HeartRateLoopPhase.RECOVERY -> "等待心率恢复后再次触发"
+            HeartRateLoopPhase.RECOVERY -> "等待${metric.label}恢复后再次触发"
             HeartRateLoopPhase.MANUAL -> "手动控制中 · 自动触发暂停"
             HeartRateLoopPhase.STOPPING -> "正在停止刺激"
             HeartRateLoopPhase.STOPPED -> "本次闭环已结束"

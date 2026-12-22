@@ -24,6 +24,18 @@ class EcgDataRepository private constructor() {
     private val wristbandAlgorithmNotch = BiquadNotchFilter(sampleRateHz = 250)
     private val wristbandResampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
     private val triggerAnalyzer = TriggerEcgAnalyzer()
+    @Volatile private var liveSampleCount = 0L
+    val liveWindowSeconds: Int get() = (liveSampleCount / 200).toInt()
+    private val liveFrequencyBuffer = ArrayDeque<Double>()
+    private var frequencyCounter = 0
+    private val frequencyCounters = mutableMapOf<com.example.platform.logic.heartrate.FeedbackMetric,Int>()
+    @Volatile private var lfHfUpdatedAtMs = 0L
+    @Volatile private var nuHfValue: Double? = null
+    @Volatile private var lfHfValue: Double? = null
+    @Volatile private var frequencyGeneration = 0L
+    @Volatile private var frequencyUpdatedAtMs = 0L
+    private val _liveFrequency = MutableStateFlow<Pair<Double, Double>?>(null)
+    val liveFrequency = _liveFrequency.asStateFlow()
     private val calculationMutex = Mutex()
     @Volatile private var dataGeneration = 0L
     private val wristIntegrity = WristEcgIntegrity()
@@ -411,7 +423,7 @@ class EcgDataRepository private constructor() {
      * 重采样后送入旧指标算法。
      */
     @Synchronized fun onWristbandSamplesReceived(samplesMv: DoubleArray, continuous: Boolean = true) {
-        if (currentMode == AppMode.IDLE || samplesMv.isEmpty()) return
+        if (samplesMv.isEmpty()) return
         if (!continuous) {
             // Never join RR intervals across a packet gap or a collection restart.
             clearData()
@@ -419,12 +431,45 @@ class EcgDataRepository private constructor() {
         // BLE 回调按包到达顺序执行；滤波与重采样在此同步完成，避免多个协程改变包顺序。
         val algorithmInputMv = wristbandAlgorithmNotch.process(samplesMv)
         val resampledMv = wristbandResampler.process(algorithmInputMv)
+        liveSampleCount += resampledMv.size
         val integrityIssue=wristIntegrity.accept(samplesMv)
+        if (integrityIssue != null) {
+            frequencyGeneration++
+            liveFrequencyBuffer.clear(); frequencyCounter = 0; frequencyCounters.clear(); nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
+        } else {
+            resampledMv.forEach { liveFrequencyBuffer.addLast(it) }
+            while (liveFrequencyBuffer.size > 200 * 300) liveFrequencyBuffer.removeFirst()
+            frequencyCounter += resampledMv.size
+            for(metric in listOf(com.example.platform.logic.heartrate.FeedbackMetric.NUHF,com.example.platform.logic.heartrate.FeedbackMetric.LF_HF)) {
+                val count=(frequencyCounters[metric] ?: 0)+resampledMv.size
+                frequencyCounters[metric]=count
+                if(liveFrequencyBuffer.size < 200*metric.warmupSeconds || count < 200*metric.intervalSeconds) continue
+                frequencyCounters[metric]=0
+                val snapshot=liveFrequencyBuffer.toDoubleArray().takeLast(200*metric.warmupSeconds).toDoubleArray()
+                val epoch=frequencyGeneration
+                val generation=dataGeneration
+                val at=android.os.SystemClock.elapsedRealtime()
+                scope.launch {
+                    calculationMutex.withLock {
+                        val metrics=EcgProcessor.calculateHrvFrequencyMetrics(snapshot)
+                        val sum=metrics.lf+metrics.hf
+                        val valid=sum.isFinite() && sum>0 && metrics.hf>0
+                        if(generation==dataGeneration && epoch==frequencyGeneration) {
+                            if(metric==com.example.platform.logic.heartrate.FeedbackMetric.NUHF) {
+                                nuHfValue=if(valid)100*metrics.hf/sum else null;frequencyUpdatedAtMs=at
+                            } else { lfHfValue=if(valid)metrics.lf/metrics.hf else null;lfHfUpdatedAtMs=at }
+                            _liveFrequency.value=if(nuHfValue!=null && lfHfValue!=null) nuHfValue!! to lfHfValue!! else null
+                        }
+                    }
+                }
+            }
+        }
+
         // Reuse the real-time HR estimator for acquisition feedback in every page.
         // RMSSD 策略使用独立的滚动窗口计算。
         val liveResult=triggerAnalyzer.accept(resampledMv,android.os.SystemClock.elapsedRealtime(),integrityIssue)
-        if(liveResult!=null)_triggerFlow.value=liveResult
-        if (currentMode == AppMode.HEART_RATE_TRIGGER) {
+        if(liveResult!=null)_triggerFlow.value=liveResult.copy(nuHf=nuHfValue, lfHf=lfHfValue, frequencyUpdatedAtMs=frequencyUpdatedAtMs, lfHfUpdatedAtMs=lfHfUpdatedAtMs)
+        if (currentMode == AppMode.HEART_RATE_TRIGGER || currentMode == AppMode.IDLE) {
             scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
             return
         }
@@ -469,6 +514,9 @@ class EcgDataRepository private constructor() {
     @Synchronized fun clearData() {
         dataGeneration++
         triggerAnalyzer.reset()
+        liveSampleCount = 0
+        frequencyGeneration++
+        liveFrequencyBuffer.clear(); frequencyCounter = 0; frequencyCounters.clear(); nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
         wristIntegrity.reset()
         _triggerFlow.value = null
         synchronized(rawDataBuffer) { rawDataBuffer.clear() }

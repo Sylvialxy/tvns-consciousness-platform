@@ -26,6 +26,38 @@ import java.io.File
 import java.util.Locale
 
 class HeartRateLoopFragment : Fragment() {
+    private var feedbackMetric = FeedbackMetric.HEART_RATE
+    private var fallingFeedback = false
+    private lateinit var metricSelector: com.google.android.material.button.MaterialButton
+    private lateinit var feedbackHeading: TextView
+    private lateinit var feedbackTiming: TextView
+    private fun chooseFeedback() {
+        if (starting || session?.closed == false) { showError("请先停止闭环，再切换反馈指标"); return }
+        val metrics = FeedbackMetric.values()
+        android.app.AlertDialog.Builder(requireContext()).setTitle("反馈闭环指标")
+            .setSingleChoiceItems(metrics.map { it.label }.toTypedArray(), metrics.indexOf(feedbackMetric)) { dialog, index ->
+                feedbackMetric = metrics[index]
+                latestTrendSample = null; lastGoodHeartRate = null; heartTrend.reset()
+                session = null
+                fields[1].setText(if(feedbackMetric == FeedbackMetric.LF_HF) "0.5" else "5")
+                fields[5].setText(if(feedbackMetric == FeedbackMetric.LF_HF) "0.2" else "2")
+                metricSelector.text = "${feedbackMetric.label}  ▾"
+                feedbackHeading.text = "${feedbackMetric.label}反馈闭环"
+                feedbackTiming.text = "约${feedbackMetric.warmupSeconds}秒后出现，每${feedbackMetric.intervalSeconds}秒更新；仅新结果参与判断"
+                heartTrend.metricLabel = feedbackMetric.label
+                updateFeedbackLabels()
+                dialog.dismiss(); render()
+            }.setNegativeButton("取消", null).show()
+    }
+    private fun updateFeedbackLabels() {
+        fields[0].isEnabled=feedbackMetric==FeedbackMetric.HEART_RATE
+        (fields[0].parent as? LinearLayout)?.let { (it.getChildAt(0) as TextView).text =
+            if(feedbackMetric==FeedbackMetric.HEART_RATE) "心率基线合格时长（30～600秒）" else "基线：首个合格窗口自动建立（无需额外累计）" }
+        (fields[1].parent as? LinearLayout)?.let { (it.getChildAt(0) as TextView).text = "触发变化量 / ${feedbackMetric.unit}" }
+        (fields[5].parent as? LinearLayout)?.let { (it.getChildAt(0) as TextView).text = "恢复变化量 / ${feedbackMetric.unit}（小于触发量）" }
+        (fields[2].parent as? LinearLayout)?.let { (it.getChildAt(0) as TextView).text = "越阈次数 N（每${feedbackMetric.intervalSeconds}秒一个新结果）" }
+    }
+
     private val model by activityViewModels<MainViewModel>()
     private val devices by activityViewModels<com.example.platform.viewmodel.DeviceViewModel>()
     private val activityController get() = (requireActivity() as MainActivity).tvnsController
@@ -121,7 +153,7 @@ class HeartRateLoopFragment : Fragment() {
             addView(take(second), LinearLayout.LayoutParams(0,height,1f).apply { marginStart=3.dp() })
         }
         waveform = EcgView(context).apply { setSampleRate(250) }
-        heartTrend = HeartRateTrendView(context).apply { minimumHeight=80.dp() }
+        heartTrend = HeartRateTrendView(context).apply { minimumHeight=80.dp(); metricLabel=feedbackMetric.label; falling=fallingFeedback }
         thresholdInfo = label("心率\n-- bpm",26f)
         thresholdValue = label("触发阈值\n-- bpm",26f)
         baselineHint = label("",13f).apply {
@@ -187,7 +219,8 @@ class HeartRateLoopFragment : Fragment() {
         contentLayout.addView(LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL;minimumHeight=58.dp();setPadding(0,0,140.dp(),0)
             gravity=android.view.Gravity.CENTER_VERTICAL
-            addView(label("心率反馈闭环",20f).apply { setTypeface(null,android.graphics.Typeface.BOLD) },LinearLayout.LayoutParams(-1,-2))
+            feedbackHeading = label("${feedbackMetric.label}反馈闭环",20f).apply { setTypeface(null,android.graphics.Typeface.BOLD) }
+            addView(feedbackHeading,LinearLayout.LayoutParams(-1,-2))
             summary.gravity=android.view.Gravity.START
             addView(summary,LinearLayout.LayoutParams(-1,-2))
         },LinearLayout.LayoutParams(-1,-2))
@@ -196,9 +229,25 @@ class HeartRateLoopFragment : Fragment() {
         val chartPanel=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL;setPadding(10.dp(),7.dp(),10.dp(),6.dp())
             background=panelBackground("#FFFFFF","#E2E8F0")
-            addView(label("实时心电与心率",13f).apply { setTextColor(android.graphics.Color.parseColor("#2563EB")) },LinearLayout.LayoutParams(-1,22.dp()))
+            addView(LinearLayout(context).apply {
+                gravity=android.view.Gravity.CENTER_VERTICAL
+                addView(label("反馈指标",12f).apply { setTextColor(android.graphics.Color.parseColor("#64748B")) },LinearLayout.LayoutParams(0,-2,1f))
+                metricSelector = com.google.android.material.button.MaterialButton(context).apply {
+                    text = "${feedbackMetric.label}  ▾"; textSize=13f; isAllCaps=false; cornerRadius=18.dp()
+                    minHeight=0;minimumHeight=0;insetTop=0;insetBottom=0
+                    setPadding(16.dp(),0,16.dp(),0)
+                    setTextColor(android.graphics.Color.parseColor("#1D4ED8"))
+                    backgroundTintList=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#EFF6FF"))
+                    strokeWidth=1.dp();strokeColor=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#DBEAFE"))
+                    setOnClickListener { chooseFeedback() }
+                }
+                addView(metricSelector,LinearLayout.LayoutParams(-2,34.dp()))
+            },LinearLayout.LayoutParams(-1,42.dp()))
             addView(waveform,LinearLayout.LayoutParams(-1,0,1f).apply { waveform.minimumHeight=40.dp() })
+            addView(com.example.platform.ui.widgets.LiveMetricsView(this@HeartRateLoopFragment),LinearLayout.LayoutParams(-1,-2))
             addView(pair(thresholdInfo,thresholdValue,54.dp()))
+            feedbackTiming = label("约${feedbackMetric.warmupSeconds}秒后出现，每${feedbackMetric.intervalSeconds}秒更新；仅新结果参与判断",11f)
+            addView(feedbackTiming,LinearLayout.LayoutParams(-1,-2))
             addView(baselineHint,LinearLayout.LayoutParams(-1,-2))
             addView(baselineBar,LinearLayout.LayoutParams(-1,5.dp()).apply { marginStart=5.dp();marginEnd=12.dp();bottomMargin=2.dp() })
             addView(heartTrend,LinearLayout.LayoutParams(-1,0,1f))
@@ -325,6 +374,7 @@ class HeartRateLoopFragment : Fragment() {
         val box=LinearLayout(requireContext()).apply {
             orientation=LinearLayout.VERTICAL;setPadding(16.dp(),8.dp(),16.dp(),8.dp())
             addView(preview,LinearLayout.LayoutParams(-1,210.dp()))
+            addView(com.example.platform.ui.widgets.LiveAcquisitionPanel(this@HeartRateLoopFragment))
             addView(TextView(context).apply {
                 text=if(devices.device1Connected.value!=true) "请先连接腕表" else
                     if(!(requireActivity() as MainActivity).isWristbandCollecting()) "开始实验后自动采集" else "实时心电 · 最近5秒"
@@ -472,10 +522,10 @@ class HeartRateLoopFragment : Fragment() {
                     label.startsWith("总运行") -> "总运行 / 分钟"
                     label.startsWith("基线") -> "合格基线 / 秒"
                     label.startsWith("越阈") -> "窗口越阈次数 N"
-                    label.startsWith("恢复增量") -> "恢复增量 / bpm"
+                    label.startsWith("恢复增量") -> "恢复变化量 / ${feedbackMetric.unit}"
                     label.startsWith("恢复持续") -> "恢复持续 / 秒"
                     label.startsWith("冷却") -> "冷却时长 / 秒"
-                    label.startsWith("触发增量") -> "触发增量 / bpm"
+                    label.startsWith("触发增量") -> "触发变化量 / ${feedbackMetric.unit}"
                     label.contains("模式编号") -> "来源模式"
                     label.contains("档位") -> "初始强度 / 档"
                     else -> "持续时长 / 秒"
@@ -496,6 +546,20 @@ class HeartRateLoopFragment : Fragment() {
         setColor(android.graphics.Color.parseColor(fill));cornerRadius=12.dp().toFloat()
         setStroke(1.dp(),android.graphics.Color.parseColor(border))
     }
+    private fun createMetricTimingPanel(): Pair<LinearLayout,List<Pair<EditText,EditText>>> {
+        val box=LinearLayout(requireContext()).apply { orientation=LinearLayout.VERTICAL;setPadding(16.dp(),8.dp(),16.dp(),8.dp()) }
+        val inputs=FeedbackMetric.values().map { metric ->
+            box.addView(TextView(context).apply { text="${metric.label}  "+if(metric==FeedbackMetric.HEART_RATE) "窗口5~30s / 更新1~5s" else "窗口30~300s / 更新5~30s";textSize=13f })
+            val row=LinearLayout(requireContext()).apply { setPadding(0,4.dp(),0,8.dp()) }
+            val window=EditText(requireContext()).apply { inputType=InputType.TYPE_CLASS_NUMBER;setText(metric.warmupSeconds.toString());hint="计算窗口（秒）";background=panelBackground("#F8FAFC","#CBD5E1");setPadding(10.dp(),6.dp(),10.dp(),6.dp()) }
+            val interval=EditText(requireContext()).apply { inputType=InputType.TYPE_CLASS_NUMBER;setText(metric.intervalSeconds.toString());hint="更新周期（秒）";background=panelBackground("#F8FAFC","#CBD5E1");setPadding(10.dp(),6.dp(),10.dp(),6.dp()) }
+            row.addView(window,LinearLayout.LayoutParams(0,-2,1f));row.addView(interval,LinearLayout.LayoutParams(0,-2,1f));box.addView(row)
+            window to interval
+        }
+        box.addView(TextView(context).apply { text="左：计算窗口；右：更新周期（秒）。修改后重新准备数据。短窗口频域指标需实测验证。";textSize=11f })
+        return box to inputs
+    }
+
     private fun showSettingsDialog() {
         val snapshot=fields.map { it.text.toString() };var saved=false
         val dialog=android.app.Dialog(requireContext())
@@ -513,9 +577,36 @@ class HeartRateLoopFragment : Fragment() {
         root.addView(totalDurationCell, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=6.dp() })
         val bDuration = fields[3].text.toString().toIntOrNull() ?: 30
         bMinutes.setText((bDuration / 60).toString());bSeconds.setText((bDuration % 60).toString())
+        val directionOptions=android.widget.RadioGroup(requireContext()).apply {
+            orientation=android.widget.RadioGroup.HORIZONTAL
+            setPadding(4.dp(),4.dp(),4.dp(),4.dp())
+        }
+        val rising=android.widget.RadioButton(requireContext()).apply { id=View.generateViewId();text="升高触发";textSize=13f }
+        val falling=android.widget.RadioButton(requireContext()).apply { id=View.generateViewId();text="降低触发";textSize=13f }
+        directionOptions.addView(rising,LinearLayout.LayoutParams(0,-2,1f))
+        directionOptions.addView(falling,LinearLayout.LayoutParams(0,-2,1f))
+        directionOptions.check(if(fallingFeedback) falling.id else rising.id)
+        val directionSection=LinearLayout(requireContext()).apply {
+            orientation=LinearLayout.VERTICAL
+            addView(TextView(context).apply { text="${feedbackMetric.label} · 触发方向";textSize=13f;setTextColor(android.graphics.Color.parseColor("#334155")) })
+            addView(directionOptions)
+            addView(TextView(context).apply { text="升高：基线＋变化量；降低：基线－变化量。恢复后允许再次触发。";textSize=11f;setTextColor(android.graphics.Color.parseColor("#64748B")) })
+        }
+        val (timingSection,timingInputs)=createMetricTimingPanel()
+        var currentPage=0
+        fun timingValues()=timingInputs.map { (w,i) -> w.text.toString().toInt() to i.text.toString().toInt() }
+        fun saveTiming() {
+            val values=timingValues()
+            val changed=FeedbackMetric.values().map { it.warmupSeconds to it.intervalSeconds } != values
+            MetricTimingSettings.save(requireContext(),values)
+            if(changed) { model.repository.clearData();session=null;latestTrendSample=null;lastGoodHeartRate=null;heartTrend.reset();updateFeedbackLabels() }
+        }
         val tabs=LinearLayout(requireContext())
         val tabButtons=mutableListOf<com.google.android.material.button.MaterialButton>()
         fun selectTab(page:Int) {
+            currentPage=page
+            timingSection.visibility=if(page==2)View.VISIBLE else View.GONE
+            directionSection.visibility=if(page==1)View.VISIBLE else View.GONE
             for(i in 0..2)settingsLayout.getChildAt(i).visibility=if((page==0 && i<2)||(page==1 && i==2))View.VISIBLE else View.GONE
             tabButtons.forEachIndexed { i,b ->
                 b.backgroundTintList=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor(if(i==page) "#DBEAFE" else "#F1F5F9"))
@@ -523,13 +614,15 @@ class HeartRateLoopFragment : Fragment() {
                 b.isSelected=i==page
             }
         }
-        listOf("A/B参数(来源模式)","时间与触发规则").forEachIndexed { i,label ->
+        listOf("A/B 参数","触发规则","指标时间").forEachIndexed { i,label ->
             val tab=com.google.android.material.button.MaterialButton(requireContext()).apply {
-                text=label;textSize=13f;isAllCaps=false;cornerRadius=10.dp();setOnClickListener { selectTab(i) }
+                text=label;textSize=13f;isAllCaps=false;cornerRadius=10.dp()
+                minWidth=0;minimumWidth=0;setPadding(4.dp(),0,4.dp(),0)
+                setOnClickListener { selectTab(i) }
             }
-            tabButtons+=tab;tabs.addView(tab,LinearLayout.LayoutParams(0,42.dp(),1f))
+            tabButtons+=tab;tabs.addView(tab,LinearLayout.LayoutParams(0,42.dp(),1f).apply { marginEnd=if(i<2) 4.dp() else 0 })
         }
-        root.addView(tabs);selectTab(0)
+        root.addView(tabs);root.addView(directionSection);root.addView(timingSection);selectTab(0)
         root.addView(settingsLayout)
         val errorText=TextView(requireContext()).apply { textSize=12f;setTextColor(android.graphics.Color.parseColor("#BE123C"));visibility=View.GONE }
         root.addView(errorText)
@@ -552,6 +645,9 @@ class HeartRateLoopFragment : Fragment() {
         action("取消",false) { dialog.dismiss() }
         action("保存参数",true) {
             try {
+                if(currentPage==2) { saveTiming();dialog.dismiss();render();return@action }
+                val timingDraft=timingValues()
+                FeedbackMetric.values().forEachIndexed { i,m -> MetricTimingSettings.validate(m,timingDraft[i].first,timingDraft[i].second) }
                 val minutes=bMinutes.text.toString().toIntOrNull()
                 val seconds=bSeconds.text.toString().toIntOrNull()
                 require(minutes != null && minutes in 0..1440 && seconds != null && seconds in 0..59) { "B 持续时间请填写整数，秒数须为0～59" }
@@ -567,6 +663,10 @@ class HeartRateLoopFragment : Fragment() {
                 savedModes=candidates.filterKeys { it in listOf(fields[8].text.toString().toInt(),fields[10].text.toString().toInt()) }
                 persistParameterTemplates()
                 intensityPlan=null;currentParameterId=null;levelNotice="";levelNoticeUntil=0
+                val newFalling=directionOptions.checkedRadioButtonId==falling.id
+                if(newFalling!=fallingFeedback) { session=null;heartTrend.reset() }
+                fallingFeedback=newFalling
+                saveTiming()
                 saved=true;dialog.dismiss();render()
             } catch(e:Exception) { errorText.text=e.message?.takeUnless { it.startsWith("For input") } ?: "请按参数范围填写有效数字";errorText.visibility=View.VISIBLE }
         }
@@ -716,9 +816,9 @@ class HeartRateLoopFragment : Fragment() {
                 launch { model.repository.triggerFlow.collect { sample -> if (sample != null) {
                     latestTrendSample = sample
                     session?.sample(sample)
-                    if (sample.heartRate != null && sample.qualityIssue == null)
-                        lastGoodHeartRate = sample.receivedAtMs to sample.heartRate
-                    heartTrend.add(sample.receivedAtMs, sample.heartRate)
+                    val value = feedbackMetric.value(sample).takeIf { sample.qualityIssue == null }
+                    if (value != null) lastGoodHeartRate = sample.receivedAtMs to value
+                    heartTrend.add(sample.receivedAtMs, value)
                     sample.rmssd?.let { lastRmssd = sample.receivedAtMs to it }
                     render()
                 } } }
@@ -757,6 +857,7 @@ class HeartRateLoopFragment : Fragment() {
                 }
             }
         }
+        updateFeedbackLabels()
         render()
     }
     private fun begin() {
@@ -856,7 +957,7 @@ class HeartRateLoopFragment : Fragment() {
                             "$event target_level=$ackLevel,zero_output=${ackLevel == 0},waveform_verified=false"
                         recording.write(recordedEvent, sample, engine)
                         val label = when (event) {
-                            "TRIGGER_DECISION" -> "第${engine.triggerCount}次 · 心率 ${sample?.heartRate?.let { String.format(Locale.US,"%.1f",it) } ?: "--"} · 触发请求"
+                            "TRIGGER_DECISION" -> "第${engine.triggerCount}次 · ${feedbackMetric.label} ${sample?.let { feedbackMetric.value(it) }?.let { String.format(Locale.US,"%.1f",it) } ?: "--"} · 触发请求"
                             "START_ACK" -> "第${engine.triggerCount}次 · " + if(ackLevel == 0) "B参数已更新·0档无输出" else "B参数已回读·目标${ackLevel}档(输出待验证)"
                             "BASE_A_ACK" -> if(engine.triggerCount > 0) "第${engine.triggerCount}次 · A参数已回读" else "A参数已回读"
                             "TOTAL_DURATION_REACHED" -> "总运行时长到达 · 请求停止"
@@ -938,7 +1039,7 @@ class HeartRateLoopFragment : Fragment() {
         return HeartRateLoopConfig(fields[0].text.toString().toInt(), fields[1].text.toString().toDouble(),
             fields[2].text.toString().toInt(), fields[3].text.toString().toInt(),
             fields[4].text.toString().toInt(), fields[5].text.toString().toDouble(), fields[6].text.toString().toInt(),
-            continuousBase = true, windowVoting = true, qualityGraceSeconds = 10, totalSeconds = minutes * 60)
+            continuousBase = true, windowVoting = true, qualityGraceSeconds = 10, totalSeconds = minutes * 60, metric = feedbackMetric, falling = fallingFeedback, initialWindowBaseline = true)
     }
 
     private fun adjustLevel(delta: Int) {
@@ -1086,18 +1187,29 @@ class HeartRateLoopFragment : Fragment() {
         modeCard(modeA, "A基础参数", 8, 9); modeCard(modeB, "B触发参数", 10, 7)
         triggerRecords.text = if(triggerHistory.isEmpty()) "暂无触发记录" else triggerHistory.joinToString("\n")
         fun format(value: Double?) = value?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
-        val display = HeartRateThresholdPresentation.present(engine, sample, now, lastGoodHeartRate)
+        val display = HeartRateThresholdPresentation.present(engine, sample, now, lastGoodHeartRate, feedbackMetric)
         val baselineProgress=display.baselineProgress.takeIf { busy }
+        val windowSeconds=model.repository.liveWindowSeconds
+        val warming=baselineProgress?.paused==true && windowSeconds < feedbackMetric.warmupSeconds
+        val baselineReason=when {
+            warming -> "正在建立计算窗口：${windowSeconds}/${feedbackMetric.warmupSeconds}秒；取得首个合格${feedbackMetric.label}窗口后直接建立基线，无需额外等待"
+            sample==null || now-sample.receivedAtMs !in 0..1500 -> "等待腕表新数据，请检查连接与采集状态"
+            sample.qualityIssue!=null -> "数据质量暂未通过：${sample.qualityIssue}。请保持静止并检查电极接触"
+            feedbackMetric==FeedbackMetric.RMSSD && sample.rmssdStatus!=null -> "${sample.rmssdStatus}；满足条件后自动继续累计"
+            else -> "等待有效${feedbackMetric.label}计算结果，合格后自动继续累计"
+        }
         baselineHint.visibility=if(baselineProgress==null) View.GONE else View.VISIBLE
         baselineBar.visibility=baselineHint.visibility
         baselineProgress?.let {
-            baselineHint.text="${if(it.paused) "基线暂停累计" else "基线采集中"} · 已完成 ${it.completedSeconds}/${it.totalSeconds} 秒 · 还需 ${it.remainingSeconds} 秒"
+            baselineHint.text="${if(warming) "准备基线窗口（无需额外累计）" else if(it.paused) "等待有效数据，基线暂停累计" else "基线采集中"} · 已完成 ${it.completedSeconds}/${it.totalSeconds} 秒 · 还需 ${it.remainingSeconds} 秒"
             baselineHint.setTextColor(android.graphics.Color.parseColor(if(it.paused) "#B45309" else "#2563EB"))
             baselineBar.max=it.totalSeconds;baselineBar.progress=it.completedSeconds
         }
-        showMetric(thresholdInfo,if(display.updating && display.heartRate!=null) "最近心率" else "当前心率",format(display.heartRate),"#2563EB")
+        showMetric(thresholdInfo,if(display.updating && display.heartRate!=null) "最近${feedbackMetric.label}" else "当前${feedbackMetric.label}",format(display.heartRate),"#2563EB")
         showMetric(thresholdValue,"触发阈值",format(display.threshold),"#DC2626")
         heartTrend.threshold = display.threshold
+        heartTrend.falling = fallingFeedback
+        feedbackTiming.text="${if(fallingFeedback) "降低" else "升高"}触发 · 约${feedbackMetric.warmupSeconds}秒后出现，每${feedbackMetric.intervalSeconds}秒更新"
         val bandStage = when {
             busy && engine?.phase in setOf(HeartRateLoopPhase.STIMULATING, HeartRateLoopPhase.RETURNING) &&
                 state?.state == TherapyState.RUNNING &&
@@ -1105,19 +1217,19 @@ class HeartRateLoopFragment : Fragment() {
             busy && engine?.phase == HeartRateLoopPhase.STARTING -> HeartRateTrendView.Stage.CONFIRMING
             busy && engine?.phase == HeartRateLoopPhase.ARMED && engine.sustainedSeconds > 0 &&
                 sample?.qualityIssue == null && sample?.receivedAtMs?.let { now-it in 0..1500 } == true &&
-                sample?.heartRate?.let { hr -> display.threshold?.let { hr >= it } } == true -> HeartRateTrendView.Stage.CONFIRMING
+                sample?.let { feedbackMetric.value(it) }?.let { engine.isBeyond(it, engine.config.riseBpm) } == true -> HeartRateTrendView.Stage.CONFIRMING
             else -> null
         }
         heartTrend.setStage(now, bandStage)
         heartTrend.status = if(baselineProgress!=null) {
-            if(baselineProgress.paused) "请保持静止，心率稳定后继续累计" else "保持静息，完成后自动进入触发监测"
+            if(baselineProgress.paused) baselineReason else "保持静息，完成后自动进入触发监测"
         } else if(busy) {
             if(engine?.phase == HeartRateLoopPhase.STIMULATING && plan?.let { it.level(it.triggerId) } == 0)
                 "B参数已更新·0档无输出" else display.status
         } else when {
             engine?.phase==HeartRateLoopPhase.ERROR && (!stimReady || !idle) -> "请检查刺激设备是否已停止"
             !wristReady -> "请先连接腕表"
-            !collecting -> "开始后显示心率趋势"
+            !collecting -> "开始后显示${feedbackMetric.label}趋势"
             else -> "仅采集 · 开始闭环后采集基线"
         }
         heartTrend.statusColor = android.graphics.Color.parseColor(if(busy) display.accent else "#475569")
@@ -1136,16 +1248,16 @@ class HeartRateLoopFragment : Fragment() {
         summary.text = when {
             engine.phase == HeartRateLoopPhase.ERROR -> if(engine.stopConfirmed)"异常结束 · 设备已停止" else "异常结束 · 停止未确认"
             active.closed -> "已结束 · 参数触发 ${engine.triggerCount}次"
-            baselineProgress!=null -> "基线${if(baselineProgress.paused) "暂停" else "采集中"} · 还需 ${baselineProgress.remainingSeconds} 秒"
+            baselineProgress!=null -> if(warming) "准备计算窗口 · 约还需${feedbackMetric.warmupSeconds-windowSeconds}秒" else "基线${if(baselineProgress.paused) "等待有效数据" else "采集中"} · 还需 ${baselineProgress.remainingSeconds} 秒"
             else -> "剩余 ${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')} · 参数触发 ${engine.triggerCount}次"
         }
-        logText.text = "基线 ${format(engine.baseline)} bpm · RMSSD $rmssd\n参数触发 ${engine.triggerCount} 次 / 参数已回读次数 ${engine.successfulTriggers} 次（参数更新，非实际输出次数）\n" +
+        logText.text = "基线 ${format(engine.baseline)} ${feedbackMetric.unit} · RMSSD $rmssd\n参数触发 ${engine.triggerCount} 次 / 参数已回读次数 ${engine.successfulTriggers} 次（参数更新，非实际输出次数）\n" +
             engine.detail + "\n" + (sample?.qualityIssue ?: "心率质控通过") + "\n" +
             (sample?.rmssdStatus ?: "RMSSD可用") + "\n" + recentEvents.joinToString("\n") +
             (lastFile?.let { "\n完整记录 ${it.name}" } ?: "")
     }
     private fun showMetric(target:TextView,label:String,value:String,color:String) {
-        val text=android.text.SpannableString("$label\n$value bpm")
+        val text=android.text.SpannableString("$label\n$value ${feedbackMetric.unit}")
         val start=label.length+1
         text.setSpan(android.text.style.AbsoluteSizeSpan(11,true),0,label.length,0)
         text.setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#64748B")),0,label.length,0)

@@ -63,7 +63,7 @@ class NaviFragment : Fragment() {
             mainActivity.onModeChanged(AppMode.HRVB)
         }
 
-        // 主要入口：直接进入心率反馈闭环
+        // 主要入口：直接进入可切换指标的反馈闭环
         view.findViewById<MaterialCardView>(R.id.experiment_card).setOnClickListener {
             mainActivity.onModeChanged(AppMode.HEART_RATE_TRIGGER)
         }

@@ -112,6 +112,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         val diagnostics = listOf(wristbandStatistics, wristbandLatestHex, wristbandEcgStatistics, wristbandRecordingStatus)
         diagnostics.forEach { it.visibility = View.GONE }
         val parent = wristbandStatus.parent as android.widget.LinearLayout
+        parent.addView(com.example.platform.ui.widgets.LiveAcquisitionPanel(this))
         parent.addView(TextView(requireContext()).apply {
             text = "查看采集详情 ▾"; textSize = 12f
             setTextColor(android.graphics.Color.parseColor("#2563EB"))

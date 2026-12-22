@@ -17,6 +17,8 @@ class HeartRateTrendView(context: Context) : View(context) {
     private val points = ArrayDeque<Point>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var threshold: Double? = null
+    var metricLabel = "心率"
+    var falling = false
     var status = "等待心率数据"
     var statusColor = Color.parseColor("#2563EB")
     private var lastInputAt = -1L
@@ -57,11 +59,16 @@ class HeartRateTrendView(context: Context) : View(context) {
         val start = end - 60000
         val visible = points.filter { it.at in start..end }
         val values = visible.mapNotNull { it.hr } + listOfNotNull(threshold)
+        if (metricLabel != "心率" && values.isNotEmpty()) {
+            val low = values.minOrNull()!!; val high = values.maxOrNull()!!
+            val margin = maxOf((high-low)*0.15, high*0.05, 0.1)
+            axisLow = (low-margin).coerceAtLeast(0.0); axisHigh = high+margin
+        }
         // Expand on a fixed tick grid; an arriving point cannot resize both
         // axes every second and make an unchanged rate appear to move.
-        values.minOrNull()?.let { if (it < axisLow + 3) axisLow = maxOf(0.0, floor((it - 5) / 10) * 10) }
-        values.maxOrNull()?.let { if (it > axisHigh - 3) axisHigh = ceil((it + 5) / 10) * 10 }
-        val step = if (axisHigh - axisLow <= 60) 10.0 else 20.0
+        values.minOrNull()?.let { if (metricLabel == "心率" && it < axisLow + 3) axisLow = maxOf(0.0, floor((it - 5) / 10) * 10) }
+        values.maxOrNull()?.let { if (metricLabel == "心率" && it > axisHigh - 3) axisHigh = ceil((it + 5) / 10) * 10 }
+        val step = if(metricLabel != "心率") maxOf((axisHigh-axisLow)/5, 0.01) else if (axisHigh - axisLow <= 60) 10.0 else 20.0
         val lo = floor(axisLow / step) * step
         val hi = ceil(axisHigh / step) * step
         fun x(at: Long) = left + ((at - start).toDouble() / (end - start).coerceAtLeast(1) * (right - left)).toFloat()
@@ -73,12 +80,12 @@ class HeartRateTrendView(context: Context) : View(context) {
         paint.typeface = Typeface.DEFAULT
         if (visible.none { it.hr != null }) {
             color("#94A3B8");paint.textSize=13f*density
-            val message="开始后显示心率与触发阈值"
+            val message="开始后显示${metricLabel}与触发阈值"
             canvas.drawText(message,((left+right-paint.measureText(message))/2).coerceAtLeast(left),(top+bottom)/2,paint)
             return
         }
         threshold?.let { target ->
-            color("#FFF7F7"); canvas.drawRect(left, top, right, y(target).coerceIn(top,bottom), paint)
+            color("#FFF7F7"); canvas.drawRect(left, if(falling) y(target).coerceIn(top,bottom) else top, right, if(falling) bottom else y(target).coerceIn(top,bottom), paint)
         }
         val visibleBands = bands.filter { it.start < end && (it.end ?: end) > start }
         // Draw time intervals behind the grid and curve, clipped to the same
@@ -91,7 +98,7 @@ class HeartRateTrendView(context: Context) : View(context) {
         for (i in 0..((hi - lo) / step).toInt()) {
             val value = lo + step * i
             color("#E2E8F0"); paint.strokeWidth = density; canvas.drawLine(left, y(value), right, y(value), paint)
-            color("#64748B"); canvas.drawText(value.toInt().toString(), 0f, y(value) + 4 * density, paint)
+            color("#64748B"); canvas.drawText(String.format(Locale.US, if(step < 1) "%.2f" else "%.0f", value), 0f, y(value) + 4 * density, paint)
         }
         fun reference(value: Double?, hex: String, label: String) {
             if (value == null) return
