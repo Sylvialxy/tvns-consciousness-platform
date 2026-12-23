@@ -15,6 +15,10 @@ import android.bluetooth.le.ScanSettings;
 import android.bluetooth.le.BluetoothLeScanner;
 
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
+import androidx.core.content.ContextCompat;
 
 
 import android.os.Handler;
@@ -225,29 +229,103 @@ public class BluetoothClient {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private BluetoothLeScanner scanner;
     private final Runnable scanTimeout = this::stopSearch;
-    private final ScanCallback scanCallback = new ScanCallback() {
-        @Override public void onScanResult(int callbackType, ScanResult result) {
-            String name = result.getScanRecord() == null ? null : result.getScanRecord().getDeviceName();
-            if (name == null) name = result.getDevice().getName();
-            if (name == null || !name.toUpperCase(java.util.Locale.ROOT).startsWith("SJ01")) return;
-            mainHandler.post(() -> {
-                if (scanner == null) return;
-                BluetoothDevice device = result.getDevice();
-                for (BluetoothDevice existing : deviceList) {
-                    if (existing.getAddress().equals(device.getAddress())) return;
-                }
-                deviceList.add(device);
-                if (deviceAdapter != null) deviceAdapter.notifyDataSetChanged();
-                if (listener != null) listener.onDeviceFound(device);
-            });
-        }
-        @Override public void onScanFailed(int code) {
-            mainHandler.post(() -> {
-                stopSearch();
-                if (tvStatus != null) tvStatus.setText("BLE 扫描失败，错误码 " + code);
-            });
-        }
+    private final java.util.Set<String> advertised = new java.util.HashSet<>();
+    private ScanCallback scanCallback;
+    private BroadcastReceiver discoveryReceiver;
+    private boolean ownsDiscovery;
+    private final java.util.Set<String> systemFound = new java.util.HashSet<>();
+    private final Runnable discoveryFallback = () -> {
+        if (scanCallback == null) return;
+        if (!advertised.isEmpty()) { stopSearch(); return; }
+        startSystemDiscovery();
     };
+
+    private void startSystemDiscovery() {
+        if (discoveryReceiver != null) return;
+        mainHandler.removeCallbacks(discoveryFallback);
+        tvStatus.setText("正在通过系统搜索 SJ01，无需配对");
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context ctx, Intent intent) {
+                if (discoveryReceiver != this) return;
+                String action = intent.getAction();
+                if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+                    ownsDiscovery = false;
+                    stopSearch();
+                    return;
+                }
+                if (!BluetoothDevice.ACTION_FOUND.equals(action) &&
+                        !BluetoothDevice.ACTION_NAME_CHANGED.equals(action)) return;
+                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (device == null) return;
+                String address = device.getAddress();
+                if (BluetoothDevice.ACTION_FOUND.equals(action)) systemFound.add(address);
+                if (!systemFound.contains(address)) return;
+                addCandidate(device, intent.getStringExtra(BluetoothDevice.EXTRA_NAME), false);
+                if (sjNames.containsKey(address)) {
+                    deviceAdapter.notifyDataSetChanged();
+                    tvStatus.setText("系统已发现 SJ01，点击设备连接");
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothDevice.ACTION_NAME_CHANGED);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        try {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED);
+            discoveryReceiver = receiver;
+            if (!bluetoothAdapter.isDiscovering()) {
+                ownsDiscovery = bluetoothAdapter.startDiscovery();
+                if (!ownsDiscovery) throw new IllegalStateException("startDiscovery failed");
+            }
+            mainHandler.postDelayed(scanTimeout, 15000);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "SJ01 discovery failed", error);
+            stopSearch();
+            tvStatus.setText("系统搜索未启动，请退出系统蓝牙搜索页后重试");
+        }
+    }
+    private final java.util.Map<String,String> sjNames = new java.util.HashMap<>();
+
+    static boolean matchesSj01(String name) {
+        return name != null && name.trim().regionMatches(true, 0, "SJ01", 0, 4);
+    }
+
+    private void addCandidate(BluetoothDevice device, String broadcastName, boolean live) {
+        String address = device.getAddress();
+        String name = matchesSj01(broadcastName) ? broadcastName : sjNames.get(address);
+        if (name == null) {
+            try { name = device.getName(); }
+            catch (SecurityException e) { Log.w(TAG, "SJ01 name permission", e); return; }
+        }
+        if (!matchesSj01(name)) return;
+        boolean added = sjNames.put(address, name.trim()) == null;
+        boolean changed = live && advertised.add(address);
+        if (added) deviceList.add(device);
+        if (added || changed) deviceAdapter.notifyDataSetChanged();
+        if (live && changed && listener != null) listener.onDeviceFound(device);
+    }
+
+    private ScanCallback newScanCallback() {
+        return new ScanCallback() {
+            @Override public void onScanResult(int type, ScanResult result) {
+                mainHandler.post(() -> {
+                    if (scanCallback != this || scanner == null) return;
+                    addCandidate(result.getDevice(), result.getScanRecord() == null ? null :
+                            result.getScanRecord().getDeviceName(), true);
+                });
+            }
+            @Override public void onBatchScanResults(List<ScanResult> results) {
+                for (ScanResult result : results) onScanResult(0,result);
+            }
+            @Override public void onScanFailed(int code) {
+                mainHandler.post(() -> {
+                    if (scanCallback != this) return;
+                    Log.w(TAG, "SJ01 BLE scan failed: " + code);
+                    startSystemDiscovery();
+                });
+            }
+        };
+    }
 
     // 接口回调，解耦 MainActivity
     private BluetoothListener listener;
@@ -342,41 +420,57 @@ public class BluetoothClient {
         // 初始化数据
         stopSearch();
         deviceList.clear();
-        if (bluetoothAdapter.isDiscovering()) {
-            bluetoothAdapter.cancelDiscovery();
-        }
+        sjNames.clear();
+        advertised.clear();
+        systemFound.clear();
 
         // 显示美化后的对话框
         showBottomSheetDialog(activityContext);
 
-        // 10秒后停止搜索
+        try {
+            for (BluetoothDevice paired : bluetoothAdapter.getBondedDevices()) {
+                addCandidate(paired, null, false);
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "Cannot read paired devices", e);
+        }
+        if (!deviceList.isEmpty()) tvStatus.setText("已列出配对记录，正在扫描 SJ01");
+        scanCallback = newScanCallback();
+        // Fall back to Android discovery if no live SJ01 advertisement arrives.
         try {
             scanner = bluetoothAdapter.getBluetoothLeScanner();
             if (scanner == null) throw new IllegalStateException("BLE 扫描器不可用");
             scanner.startScan(null, new ScanSettings.Builder()
                     .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback);
-            mainHandler.postDelayed(scanTimeout, 10000);
+            mainHandler.postDelayed(discoveryFallback, 5000);
         } catch (RuntimeException error) {
-            stopSearch();
-            tvStatus.setText("无法扫描 SJ01：请检查蓝牙和附近设备权限");
             Log.e(TAG, "SJ01 BLE scan failed", error);
+            startSystemDiscovery();
         }
     }
 
     private void stopSearch() {
         mainHandler.removeCallbacks(scanTimeout);
+        mainHandler.removeCallbacks(discoveryFallback);
+        if (discoveryReceiver != null) {
+            context.unregisterReceiver(discoveryReceiver);
+            discoveryReceiver = null;
+        }
+        if (ownsDiscovery) {
+            ownsDiscovery = false;
+            try { bluetoothAdapter.cancelDiscovery(); }
+            catch (RuntimeException e) { Log.w(TAG, "Cannot cancel discovery", e); }
+        }
         if (scanner != null) {
             try { scanner.stopScan(scanCallback); }
             catch (RuntimeException error) { Log.w(TAG, "Unable to stop BLE scan", error); }
             scanner = null;
         }
+        scanCallback = null;
         if (bluetoothAdapter == null) return;
-        if (bluetoothAdapter.isDiscovering()) {
-            bluetoothAdapter.cancelDiscovery();
-        }
         if (progressBar != null) progressBar.setVisibility(View.INVISIBLE);
         if (tvStatus != null) {
-            tvStatus.setText(deviceList.isEmpty() ? "未找到设备" : "搜索完成");
+            tvStatus.setText(deviceList.isEmpty() ? "未发现 SJ01" : advertised.isEmpty() && java.util.Collections.disjoint(systemFound,sjNames.keySet()) ? "仅有配对记录，未收到 SJ01 广播" : "搜索完成");
         }
     }
 
@@ -413,7 +507,7 @@ public class BluetoothClient {
     // ==========================================
     // 自定义 Adapter (美化列表项)
     // ==========================================
-    private static class DeviceListAdapter extends BaseAdapter {
+    private class DeviceListAdapter extends BaseAdapter {
         private final Context ctx;
         private final List<BluetoothDevice> list;
 
@@ -443,12 +537,12 @@ public class BluetoothClient {
             }
 
             BluetoothDevice device = list.get(position);
-            holder.name.setText(device.getName());
-            holder.address.setText(device.getAddress());
+            holder.name.setText(sjNames.get(device.getAddress()));
+            holder.address.setText(device.getAddress() + (advertised.contains(device.getAddress()) ? " · 已收到广播" : systemFound.contains(device.getAddress()) ? " · 系统发现" : " · 系统已配对，在线状态未知"));
             return convertView;
         }
 
-        static class ViewHolder {
+        class ViewHolder {
             TextView name, address;
         }
     }

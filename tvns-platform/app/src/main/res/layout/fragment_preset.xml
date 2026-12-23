@@ -297,18 +297,9 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <com.example.platform.ui.widgets.StimParamView
-                    android:id="@+id/param_view_enhanced"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:blockTitle="增强型参数" />
+                <FrameLayout android:id="@+id/param_view_enhanced" android:layout_width="match_parent" android:layout_height="wrap_content" />
 
-                <com.example.platform.ui.widgets.StimParamView
-                    android:id="@+id/param_view_maintenance"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    app:blockTitle="维持型参数" />
+                <FrameLayout android:id="@+id/param_view_maintenance" android:layout_width="match_parent" android:layout_height="wrap_content" />
             </LinearLayout>
 
             <LinearLayout
@@ -385,11 +376,7 @@
                     android:text="请设置全程使用的固定刺激参数"
                     android:textColor="#757575" />
 
-                <com.example.platform.ui.widgets.StimParamView
-                    android:id="@+id/include_param_single"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    app:blockTitle="固定刺激参数"/>
+                <FrameLayout android:id="@+id/include_param_single" android:layout_width="match_parent" android:layout_height="wrap_content" />
             </LinearLayout>
 
         </LinearLayout>

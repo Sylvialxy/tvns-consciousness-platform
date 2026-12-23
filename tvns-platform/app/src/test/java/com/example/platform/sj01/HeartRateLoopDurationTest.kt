@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HeartRateLoopDurationTest {
+    @Test fun timeoutReportsStageWithoutExtendingDeadline() {
+        val first = HeartRateLoop(HeartRateLoopConfig()) { "未收到腕表心电包" }
+        first.start(0)
+        first.tick(12001)
+        assertTrue(first.stopReason.contains("首帧超时"))
+        assertTrue(first.stopReason.contains("未收到腕表心电包"))
+        val next = HeartRateLoop(HeartRateLoopConfig())
+        next.start(0)
+        next.sample(TriggerEcgSample(1,1000,null,null,"等待窗口"),1000)
+        next.tick(4001)
+        assertTrue(next.stopReason.contains("分析帧中断"))
+    }
     @Test fun ninetySecondBReturnsToAUnlessTotalDeadlineArrivesFirst() = runBlocking {
         for (total in listOf(180, 120)) {
             var now=0L

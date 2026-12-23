@@ -31,10 +31,13 @@ class WristbandCsvExporter(private val context: Context) {
         try {
             resolver.openOutputStream(uri, "w").use { output ->
                 checkNotNull(output) { "无法打开导出文件 ${source.name}" }
-                if (rateHz == null) source.inputStream().use { input -> input.copyTo(output) }
+                if (rateHz == null && !source.name.endsWith("_ecg.csv")) source.inputStream().use { input -> input.copyTo(output) }
                 else {
                     val writer = output.bufferedWriter()
-                    source.reader().use { input -> WristbandCsvResampler.convert(input, writer, rateHz) }
+                    source.reader().use { input ->
+                        if(rateHz == null) WristbandCsvResampler.copyOriginal(input, writer)
+                        else WristbandCsvResampler.convert(input, writer, rateHz)
+                    }
                     writer.flush()
                 }
             }

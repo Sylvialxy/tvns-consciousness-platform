@@ -55,16 +55,19 @@ class HeartRateThresholdPresentationTest {
             TriggerEcgSample(32,32000,null,null,"更新中"),32000,31500L to 90.0)
         assertEquals(90.0,value.heartRate!!,0.0)
         assertTrue(value.updating)
-        assertEquals("请保持静止，心率稳定后继续",value.status)
+        assertEquals("等待有效心率 · 更新中",value.status)
         assertEquals(0,engine.triggerCount)
     }
 
-    @Test fun expiredMeasurementDoesNotBecomeCurrentOrHeldForever() {
+    @Test fun expiredMeasurementIsExplicitlyHistorical() {
         val engine=armed()
         val value=HeartRateThresholdPresentation.present(engine,
             TriggerEcgSample(31,31000,90.0,null),38000,31000L to 90.0)
-        assertNull(value.heartRate)
-        assertEquals("请保持静止，心率稳定后继续",value.status)
+        assertEquals(90.0,value.heartRate!!,0.0)
+        assertEquals(7L,value.historyAgeSeconds)
+        assertTrue(value.updating)
+        assertEquals(0,engine.triggerCount)
+        assertEquals("采集更新中断 · 等待新数据",value.status)
     }
 
     @Test fun progressReflectsActualWindowVotes() {

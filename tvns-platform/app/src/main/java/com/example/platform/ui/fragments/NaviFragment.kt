@@ -14,6 +14,7 @@ import com.google.android.material.card.MaterialCardView
 class NaviFragment : Fragment() {
 
     private lateinit var mainActivity: MainActivity
+    private var navigationRequested=false
 
     override fun onAttach(context: Context) {
         super.onAttach(context)
@@ -36,6 +37,7 @@ class NaviFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        navigationRequested=false
         mainActivity.onModeChanged(AppMode.IDLE)
     }
 
@@ -48,31 +50,19 @@ class NaviFragment : Fragment() {
             override fun updateDrawState(ds:android.text.TextPaint) { ds.color=android.graphics.Color.parseColor("#1D4ED8");ds.isUnderlineText=true }
         },start,start+4,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         guide.text=text;guide.movementMethod=android.text.method.LinkMovementMethod.getInstance()
-        // 跳转到设置界面
-        view.findViewById<MaterialCardView>(R.id.preset_layout).setOnClickListener {
-            mainActivity.showPresetFragment()
-        }
-
-        // 跳转到干预会话界面
-        view.findViewById<MaterialCardView>(R.id.session_card).setOnClickListener {
-            mainActivity.onModeChanged(AppMode.tVNS)
-        }
-
-        // 跳转到反馈训练界面
-        view.findViewById<MaterialCardView>(R.id.feedback_card).setOnClickListener {
-            mainActivity.onModeChanged(AppMode.HRVB)
-        }
-
-        // 主要入口：直接进入可切换指标的反馈闭环
         view.findViewById<MaterialCardView>(R.id.experiment_card).setOnClickListener {
+            if(navigationRequested)return@setOnClickListener
+            navigationRequested=true
             mainActivity.onModeChanged(AppMode.HEART_RATE_TRIGGER)
         }
-
-        view.findViewById<MaterialCardView>(R.id.rmssd_card).setOnClickListener {
-            mainActivity.onModeChanged(AppMode.EXPERIMENT)
+        view.findViewById<MaterialCardView>(R.id.session_card).setOnClickListener {
+            if(navigationRequested)return@setOnClickListener
+            navigationRequested=true
+            mainActivity.showTrendSetup()
         }
-
         view.findViewById<MaterialCardView>(R.id.records_card).setOnClickListener {
+            if(navigationRequested)return@setOnClickListener
+            navigationRequested=true
             mainActivity.showTreatmentRecordsFragment()
         }
     }

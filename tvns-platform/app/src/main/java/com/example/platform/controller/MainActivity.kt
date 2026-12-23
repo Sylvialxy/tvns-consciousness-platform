@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     private var currentMode = AppMode.IDLE
     private var wristbandPermissionRequestPending = false
-    private var triggerLastWristbandSequence: Int? = null
+    @Volatile private var triggerLastFrame: WristbandEcgFrame? = null
 
     // 声明 Controller
     lateinit var tvnsController: TvnsController
@@ -198,8 +198,25 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     // --- Fragment 管理 ---
 
     private fun loadFragment(fragment: Fragment) {
+        if(supportFragmentManager.isStateSaved) return
+        val started=android.os.SystemClock.uptimeMillis()
+        val callbacks=object:androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+            override fun onFragmentViewCreated(fm:androidx.fragment.app.FragmentManager,f:androidx.fragment.app.Fragment,v:View,state:Bundle?) {
+                if(f!==fragment)return
+                fm.unregisterFragmentLifecycleCallbacks(this)
+                v.viewTreeObserver.addOnPreDrawListener(object:android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw():Boolean {
+                        if(v.viewTreeObserver.isAlive)v.viewTreeObserver.removeOnPreDrawListener(this)
+                        android.util.Log.i("PageNavigation","${f.javaClass.simpleName} first_draw_ms=${android.os.SystemClock.uptimeMillis()-started}")
+                        return true
+                    }
+                })
+            }
+        }
+        supportFragmentManager.registerFragmentLifecycleCallbacks(callbacks,false)
         supportFragmentManager
                 .beginTransaction()
+                .setReorderingAllowed(true)
                 .replace(R.id.fragment_container, fragment)
                 .addToBackStack(null)
                 .commit()
@@ -232,7 +249,14 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         fun placeButton() {
             button.x = padding + fractionX * (maxX() - padding)
             button.y = padding + fractionY * (maxY() - padding)
+            if(supportFragmentManager.findFragmentById(R.id.fragment_container) is NaviFragment && fractionY==0f) {
+                button.y=40*resources.displayMetrics.density
+                if(fractionX==1f)button.x=(bounds.width-button.width-36*resources.displayMetrics.density).coerceAtLeast(padding)
+            }
         }
+        supportFragmentManager.registerFragmentLifecycleCallbacks(object:androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+            override fun onFragmentResumed(fm:androidx.fragment.app.FragmentManager,f:androidx.fragment.app.Fragment) { button.post { placeButton() } }
+        },false)
         bounds.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             placeButton()
         }
@@ -303,6 +327,10 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
                 else -> false
             }
         }
+    }
+
+    fun showTrendSetup() {
+        loadFragment(com.example.platform.ui.fragments.PresetFragment().apply { arguments=android.os.Bundle().apply { putBoolean("trendEntry",true) } })
     }
 
     fun showPresetFragment() {
@@ -382,6 +410,31 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
         deviceViewModel.setDevice1Connected(true)
         if (!wristbandClient.isCollecting()) ctrlECGCollect(true)
         return wristbandClient.isCollecting()
+    }
+
+    private var closedLoopRecording = false
+
+    fun beginClosedLoopRecording() {
+        check(wristbandClient.isReadyForCollection()) { "腕表尚未就绪，请先连接腕表" }
+        wristbandRecorder.stop("SESSION_ROTATED")
+        val files = wristbandRecorder.start()
+        closedLoopRecording = true
+        if(!wristbandClient.isCollecting() && !wristbandClient.startCollection()) { endClosedLoopRecording("START_FAILED");error("腕表采集未启动") }
+        deviceViewModel.setDevice1Connected(true)
+        wristbandRecorder.writeEvent("COLLECTION_START", "WRISTBAND", "COMMAND_SUBMITTED", "source=closed_loop;source_rate=250")
+        deviceViewModel.setWristbandRecordingStatus("闭环记录：${files.sessionId}")
+        wristbandRecorder.writeEvent("STIM_CONNECTION", "STIMULATOR", "CONNECTED_SNAPSHOT", "connected=${deviceViewModel.device2Connected.value == true};state=${tvnsController.status.value};physical_output_verified=false")
+    }
+
+    fun recordClosedLoopEvent(type: String, result: String, details: String) {
+        if(closedLoopRecording) wristbandRecorder.writeEvent(type, "CLOSED_LOOP", result, details)
+    }
+
+    fun endClosedLoopRecording(result: String) {
+        if(!closedLoopRecording) return
+        closedLoopRecording = false
+        val files = wristbandRecorder.stop(result)
+        deviceViewModel.setWristbandRecordingStatus("闭环记录已保存：${files?.sessionId.orEmpty()}")
     }
 
     fun connectVNSDevice() {
@@ -556,6 +609,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onConnected(isSuccess: Boolean) {
+        wristbandRecorder.writeEvent("STIM_CONNECTION", "STIMULATOR", if(isSuccess) "CONNECTED" else "FAILED", "connected=$isSuccess")
         deviceViewModel.setDevice2Connected(isSuccess)
         if (isSuccess) {
             tvnsController.refresh()
@@ -566,6 +620,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
     }
 
     override fun onDisconnected() {
+        wristbandRecorder.writeEvent("STIM_CONNECTION", "STIMULATOR", "DISCONNECTED", "connected=false")
         tvnsController.disconnected()
         deviceViewModel.setDevice2Connected(false)
     }
@@ -576,7 +631,7 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     override fun onWristbandStateChanged(state: String, connected: Boolean) {
         runCatching { wristbandRecorder.writeEvent("WRISTBAND_STATE", "WRISTBAND", if (connected) "CONNECTED" else "DISCONNECTED", state) }
-        if (!connected) triggerLastWristbandSequence = null
+        if (!connected) triggerLastFrame = null
         deviceViewModel.setWristbandStatus(state)
         deviceViewModel.setDevice1Connected(connected)
     }
@@ -606,10 +661,13 @@ class MainActivity : AppCompatActivity(), BleCallback, BluetoothClient.Bluetooth
 
     override fun onWristbandEcgFrame(frame: WristbandEcgFrame, receivedTimeMs: Long) {
         lastWristbandFrameAtMs=android.os.SystemClock.elapsedRealtime()
-        val previous = triggerLastWristbandSequence
-        val continuous = previous == null || frame.sequence == (previous + 1) % 256
-        triggerLastWristbandSequence = frame.sequence
-        mainViewModel.pushWristbandWaveform(frame.millivoltSamples, continuous)
+        val previous = triggerLastFrame
+        // Ignore exact retransmissions for analysis only. Never refresh the watchdog with duplicates.
+        if (previous == null || previous.sequence != frame.sequence || !previous.rawSamples.contentEquals(frame.rawSamples)) {
+            val continuous = previous == null || frame.sequence == (previous.sequence + 1) % 256
+            triggerLastFrame = frame
+            mainViewModel.pushWristbandWaveform(frame.millivoltSamples, continuous)
+        }
         try {
             wristbandRecorder.appendFrame(frame, receivedTimeMs)
         } catch (error: Exception) {

@@ -46,7 +46,7 @@ class HeartRateLoopSession(
         changed()
     }
     fun sample(value: TriggerEcgSample) {
-        if (closed) return
+        if (closed || latestSample?.let { value.sequence <= it.sequence } == true) return
         latestSample = value
         val before = engine.phase
         val actions = if (manualOverride) emptyList() else engine.sample(value, now())

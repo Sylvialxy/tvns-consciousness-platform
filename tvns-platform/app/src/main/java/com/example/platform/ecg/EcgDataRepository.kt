@@ -1,8 +1,10 @@
 package com.example.platform.ecg
 
 import android.util.Log
+import com.example.platform.logic.heartrate.FeedbackMetric
 import com.example.platform.bluetooth.ByteUtil
 import com.example.platform.logic.AppMode
+import com.example.platform.logic.heartrate.ParallelShadow
 import com.example.platform.logic.strategy.InterventionStrategy
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -21,14 +23,35 @@ class EcgDataRepository private constructor() {
     }
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    private val wristbandAlgorithmNotch = BiquadNotchFilter(sampleRateHz = 250)
+    private val wristbandAlgorithmNotch = WristControlNotch()
     private val wristbandResampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
     private val triggerAnalyzer = TriggerEcgAnalyzer()
+    private class Audit(val loop: ParallelShadow, val send: (ParallelShadow.Batch)->Unit) {
+        var gapPending = false
+    }
+    @Volatile private var audit: Audit? = null
+    internal fun startAudit(loop: ParallelShadow, send: (ParallelShadow.Batch)->Unit) { audit=Audit(loop,send) }
+    internal fun stopAudit() { audit=null }
+    @Volatile internal var filteredPreview = FilteredPreview()
+        private set
+    private val analysis = OrderedEcgWorker("ECG-control") { Log.e(TAG, "ECG 分析失败", it) }
+    private val previewWorker = OrderedEcgWorker("ECG-preview") { Log.e(TAG, "滤波参考计算失败", it) }
+    @Volatile private var collectionEpoch = 0L
+    @Volatile private var packetAt = -1L
+    @Volatile private var resultAt = -1L
+    @Volatile private var gapAt = -1L
+    @Volatile private var gapCause = ""
+
+    fun timeoutDetail(now: Long): String = when {
+        packetAt < 0 -> "未收到腕表心电包"
+        now - packetAt > 3000 -> "腕表心电包已中断 ${(now-packetAt)/1000} 秒"
+        resultAt >= 0 && now-resultAt in 0..1500 -> "分析结果已生成，闭环未及时接收"
+        gapAt > resultAt && gapAt >= 0 -> "$gapCause，连续窗口重建中"
+        else -> "腕表仍在收包，分析结果未及时更新"
+    }
     @Volatile private var liveSampleCount = 0L
     val liveWindowSeconds: Int get() = (liveSampleCount / 200).toInt()
-    private val liveFrequencyBuffer = ArrayDeque<Double>()
-    private var frequencyCounter = 0
-    private val frequencyCounters = mutableMapOf<com.example.platform.logic.heartrate.FeedbackMetric,Int>()
+    private val spectrumWindow = ControlSpectrumWindow()
     @Volatile private var lfHfUpdatedAtMs = 0L
     @Volatile private var nuHfValue: Double? = null
     @Volatile private var lfHfValue: Double? = null
@@ -38,6 +61,10 @@ class EcgDataRepository private constructor() {
     val liveFrequency = _liveFrequency.asStateFlow()
     private val calculationMutex = Mutex()
     @Volatile private var dataGeneration = 0L
+    @Volatile var liveDataGeneration = 0L
+        private set
+    private val qualityStats=com.example.platform.logic.heartrate.MetricQualityStats()
+    fun metricQualitySummary(metric:com.example.platform.logic.heartrate.FeedbackMetric,now:Long):String=qualityStats.summary(metric,now)
     private val wristIntegrity = WristEcgIntegrity()
     private val _triggerFlow = MutableStateFlow<com.example.platform.logic.heartrate.TriggerEcgSample?>(null)
     val triggerFlow = _triggerFlow.asStateFlow()
@@ -422,11 +449,34 @@ class EcgDataRepository private constructor() {
      * 显示和 CSV 保持腕带原生 250 Hz；算法分支经 50 Hz 陷波和 250→200 Hz
      * 重采样后送入旧指标算法。
      */
-    @Synchronized fun onWristbandSamplesReceived(samplesMv: DoubleArray, continuous: Boolean = true) {
+    fun onWristbandSamplesReceived(samplesMv: DoubleArray, continuous: Boolean = true) {
         if (samplesMv.isEmpty()) return
+        val epoch = collectionEpoch
+        val at = android.os.SystemClock.elapsedRealtime()
+        packetAt = at
+        val packet = samplesMv.copyOf()
+        analysis.submit { gap ->
+            synchronized(this) {
+                if (epoch != collectionEpoch) return@synchronized
+                val wait = android.os.SystemClock.elapsedRealtime() - at
+                if (gap || !continuous) {
+                    gapCause = if (gap) "分析队列溢出或任务失败" else "腕表包序号不连续"
+                    gapAt = at
+                }
+                processPacket(packet, continuous && !gap, at)
+                val total = android.os.SystemClock.elapsedRealtime() - at
+                if (gap || total >= 250) Log.w(TAG, "ECG 排队=${wait}ms 处理=${total-wait}ms 队列丢包=$gap")
+            }
+        }
+    }
+
+    private fun processPacket(samplesMv: DoubleArray, continuous: Boolean, frameAt: Long) {
         if (!continuous) {
             // Never join RR intervals across a packet gap or a collection restart.
-            clearData()
+            com.example.platform.logic.heartrate.FeedbackMetric.values().forEach {
+                qualityStats.observe(it,android.os.SystemClock.elapsedRealtime(),"采集包不连续，计算窗口重建")
+            }
+            clearData(resetQuality=false)
         }
         // BLE 回调按包到达顺序执行；滤波与重采样在此同步完成，避免多个协程改变包顺序。
         val algorithmInputMv = wristbandAlgorithmNotch.process(samplesMv)
@@ -435,31 +485,37 @@ class EcgDataRepository private constructor() {
         val integrityIssue=wristIntegrity.accept(samplesMv)
         if (integrityIssue != null) {
             frequencyGeneration++
-            liveFrequencyBuffer.clear(); frequencyCounter = 0; frequencyCounters.clear(); nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
-        } else {
-            resampledMv.forEach { liveFrequencyBuffer.addLast(it) }
-            while (liveFrequencyBuffer.size > 200 * 300) liveFrequencyBuffer.removeFirst()
-            frequencyCounter += resampledMv.size
-            for(metric in listOf(com.example.platform.logic.heartrate.FeedbackMetric.NUHF,com.example.platform.logic.heartrate.FeedbackMetric.LF_HF)) {
-                val count=(frequencyCounters[metric] ?: 0)+resampledMv.size
-                frequencyCounters[metric]=count
-                if(liveFrequencyBuffer.size < 200*metric.warmupSeconds || count < 200*metric.intervalSeconds) continue
-                frequencyCounters[metric]=0
-                val snapshot=liveFrequencyBuffer.toDoubleArray().takeLast(200*metric.warmupSeconds).toDoubleArray()
-                val epoch=frequencyGeneration
-                val generation=dataGeneration
-                val at=android.os.SystemClock.elapsedRealtime()
-                scope.launch {
-                    calculationMutex.withLock {
-                        val metrics=EcgProcessor.calculateHrvFrequencyMetrics(snapshot)
-                        val sum=metrics.lf+metrics.hf
-                        val valid=sum.isFinite() && sum>0 && metrics.hf>0
-                        if(generation==dataGeneration && epoch==frequencyGeneration) {
-                            if(metric==com.example.platform.logic.heartrate.FeedbackMetric.NUHF) {
-                                nuHfValue=if(valid)100*metrics.hf/sum else null;frequencyUpdatedAtMs=at
-                            } else { lfHfValue=if(valid)metrics.lf/metrics.hf else null;lfHfUpdatedAtMs=at }
-                            _liveFrequency.value=if(nuHfValue!=null && lfHfValue!=null) nuHfValue!! to lfHfValue!! else null
+            frequencyUpdatedAtMs=0L; lfHfUpdatedAtMs=0L; nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
+        }
+        val recoveryOnly = wristIntegrity.mainsRecoveryOnly
+        val liveResult = triggerAnalyzer.acceptControl(resampledMv, frameAt, integrityIssue, algorithmInputMv, recoveryOnly)
+        val batches = spectrumWindow.acceptControl(resampledMv, integrityIssue, recoveryOnly,
+            liveResult != null, triggerAnalyzer.verifiedTailSamples)
+        for (batch in batches) {
+            val snapshot = batch.samples
+            val targets = batch.targets
+            val epoch = frequencyGeneration
+            val generation = dataGeneration
+            scope.launch {
+                calculationMutex.withLock {
+                    if (generation != dataGeneration || epoch != frequencyGeneration) return@withLock
+                    val metrics = EcgProcessor.controlSpectrum(snapshot)
+                    val sum = metrics.lf + metrics.hf
+                    val valid = sum.isFinite() && sum > 0 && metrics.hf > 0 && metrics.lf >= 0
+                    // Same monitor as processPacket and clearData. Never hold it during FFT.
+                    synchronized(this@EcgDataRepository) {
+                        if (generation != dataGeneration || epoch != frequencyGeneration) return@synchronized
+                        if (FeedbackMetric.NUHF in targets && frameAt > frequencyUpdatedAtMs) {
+                            nuHfValue = if (valid) 100 * (metrics.hf / sum) else null
+                            frequencyUpdatedAtMs = frameAt
+                            spectrumWindow.completed(FeedbackMetric.NUHF, nuHfValue != null)
                         }
+                        if (FeedbackMetric.LF_HF in targets && frameAt > lfHfUpdatedAtMs) {
+                            lfHfValue = if (valid) (metrics.lf / metrics.hf).takeIf { it.isFinite() } else null
+                            lfHfUpdatedAtMs = frameAt
+                            spectrumWindow.completed(FeedbackMetric.LF_HF, lfHfValue != null)
+                        }
+                        _liveFrequency.value = nuHfValue?.let { nu -> lfHfValue?.let { nu to it } }
                     }
                 }
             }
@@ -467,14 +523,50 @@ class EcgDataRepository private constructor() {
 
         // Reuse the real-time HR estimator for acquisition feedback in every page.
         // RMSSD 策略使用独立的滚动窗口计算。
-        val liveResult=triggerAnalyzer.accept(resampledMv,android.os.SystemClock.elapsedRealtime(),integrityIssue)
-        if(liveResult!=null)_triggerFlow.value=liveResult.copy(nuHf=nuHfValue, lfHf=lfHfValue, frequencyUpdatedAtMs=frequencyUpdatedAtMs, lfHfUpdatedAtMs=lfHfUpdatedAtMs)
+        val mainsOnly = wristIntegrity.mainsOnly
+        val generationAtReceipt = dataGeneration
+        val preview = filteredPreview
+        val observer = audit
+        val formal = liveResult?.copy(nuHf=nuHfValue, lfHf=lfHfValue, frequencyUpdatedAtMs=frequencyUpdatedAtMs, lfHfUpdatedAtMs=lfHfUpdatedAtMs)
+        val seconds = liveWindowSeconds
+        previewWorker.submit { gap ->
+            if (generationAtReceipt == dataGeneration) {
+                if (gap) preview.reset()
+                if (gap || !continuous) observer?.gapPending=true
+                preview.accept(algorithmInputMv,resampledMv,frameAt,mainsOnly,integrityIssue,observer!=null)
+                val frame=preview.comparison
+                if (observer!=null && observer===audit && frame!=null && generationAtReceipt==dataGeneration) {
+                    val report=observer.loop.accept(frame,formal,seconds,preview.spectralSeconds,observer.gapPending)
+                    observer.gapPending=false
+                    scope.launch(Dispatchers.Main) {
+                        if (observer===audit) runCatching { observer.send(report) }
+                            .onFailure { Log.e(TAG,"对照记录失败",it) }
+                    }
+                }
+            }
+        }
+        if(formal!=null) {
+            val result=formal
+            com.example.platform.logic.heartrate.FeedbackMetric.values().forEach { metric ->
+                val issue=metric.displayIssue(result) ?: when {
+                    metric.value(result)==null -> "等待有效指标"
+                    result.receivedAtMs-metric.updatedAt(result) !in 0..(metric.intervalSeconds*2000L+1500) -> "结果已过期"
+                    else -> null
+                }
+                qualityStats.observe(metric,result.receivedAtMs,issue)
+            }
+            if (android.os.SystemClock.elapsedRealtime() - frameAt <= 1500) {
+                resultAt = frameAt
+                _triggerFlow.value=result.copy(publishedAtMs=android.os.SystemClock.elapsedRealtime())
+            }
+            else Log.w(TAG, "ECG 分析结果过期，已丢弃")
+        }
         if (currentMode == AppMode.HEART_RATE_TRIGGER || currentMode == AppMode.IDLE) {
             scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
             return
         }
         if (integrityIssue != null) {
-            clearData()
+            clearData(resetQuality=false)
             scope.launch { _waveformFlow.emit(samplesMv.copyOf()) }
             return
         }
@@ -511,12 +603,19 @@ class EcgDataRepository private constructor() {
         }
     }
 
-    @Synchronized fun clearData() {
+    @Synchronized fun clearData(resetQuality:Boolean=true) {
+        if(resetQuality) {
+            analysis.discardPending()
+            packetAt = -1L; resultAt = -1L; gapAt = -1L
+            collectionEpoch++; qualityStats.reset();liveDataGeneration++
+        }
+        previewWorker.discardPending()
         dataGeneration++
         triggerAnalyzer.reset()
+        filteredPreview = FilteredPreview()
         liveSampleCount = 0
         frequencyGeneration++
-        liveFrequencyBuffer.clear(); frequencyCounter = 0; frequencyCounters.clear(); nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
+        spectrumWindow.reset(); frequencyUpdatedAtMs=0L; lfHfUpdatedAtMs=0L; nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
         wristIntegrity.reset()
         _triggerFlow.value = null
         synchronized(rawDataBuffer) { rawDataBuffer.clear() }

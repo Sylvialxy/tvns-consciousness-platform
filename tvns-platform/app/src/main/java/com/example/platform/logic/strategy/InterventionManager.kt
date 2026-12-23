@@ -154,9 +154,11 @@ class InterventionManager(private val tvnsController: TvnsController,
         if(adjusting.value || switching.value || !running.value || level !in 0..tvnsController.maximumLevel)return
         adjusting.value=true
         scope.launch {
-            try { tvnsController.adjustLoopIntensityConfirmed(owned,owned.modeId,level) {
-                intensity=level
-            };event("调档已确认：$level 档") }
+            try {
+                val applied=tvnsController.adjustLoopIntensityConfirmed(owned,owned.modeId,level,
+                    canAdjust={ lease === owned && running.value && !switching.value }) { intensity=level }
+                if (applied) event("调档已确认：$level 档")
+            }
             catch(e:Exception) { presentation.value="调档未确认：${e.message}" }
             finally { adjusting.value=false }
         }

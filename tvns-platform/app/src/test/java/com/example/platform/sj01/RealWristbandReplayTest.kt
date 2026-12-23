@@ -8,6 +8,10 @@ import java.io.File
 import com.example.platform.logic.heartrate.*
 
 class RealWristbandReplayTest {
+    private val originalWindows = FeedbackMetric.values().associateWith { it.warmupSeconds }
+    @org.junit.After fun restoreWindows() {
+        originalWindows.forEach { (metric,seconds) -> metric.warmupSeconds=seconds }
+    }
     @Test fun replayRecordedWristEcgThroughActualFiltersAndAnalyzer() {
         val path = System.getenv("ECG_REPLAY_CSV")
         assumeTrue("Set ECG_REPLAY_CSV to a local wrist CSV", path != null && File(path).isFile)
@@ -15,6 +19,23 @@ class RealWristbandReplayTest {
         val resampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
         val analyzer = TriggerEcgAnalyzer()
         val integrity = WristEcgIntegrity()
+        val preview = FilteredPreview()
+        val threshold = System.getenv("ECG_REPLAY_THRESHOLD")?.toDouble()
+        val start = System.getenv("ECG_REPLAY_START_MS")?.toLong() ?: 0L
+        System.getenv("ECG_REPLAY_WINDOW")?.toInt()?.let { seconds ->
+            require(seconds in 30..300)
+            FeedbackMetric.values().forEach { it.warmupSeconds=seconds }
+        }
+        var held = 0
+        val audits = (1..3).map { n -> ShadowLoop(HeartRateLoopConfig(metric=FeedbackMetric.RMSSD,
+            baselineSeconds=30,riseBpm=10.0,falling=true,percentageChange=true,initialWindowBaseline=true,
+            windowVoting=true,sustainSeconds=n,stimulationSeconds=30,cooldownSeconds=5,qualityGraceSeconds=10),start) }
+        val reports = mutableListOf<String>()
+        var recovered = 0
+        var beyond = 0
+        var runs = 0
+        var streak = 0
+        var previousAt = -1L
         val processed = mutableListOf<Double>()
         val points = mutableListOf<com.example.platform.logic.heartrate.TriggerEcgSample>()
         var previousSequence: Int? = null
@@ -23,12 +44,42 @@ class RealWristbandReplayTest {
         var receivedAt = 0L
         fun flush() {
             if (packet.size != 64) { packet.clear(); return }
+            if (receivedAt < start) { packet.clear(); return }
             if (previousSequence != null && packetSequence != (previousSequence!! + 1) % 256) {
                 analyzer.reset(); notch.reset(); resampler.reset(); integrity.reset()
+                preview.reset()
+                streak = 0
             }
-            val samples = resampler.process(notch.process(packet.toDoubleArray()))
+            val filtered = notch.process(packet.toDoubleArray())
+            val samples = resampler.process(filtered)
             processed.addAll(samples.toList())
-            analyzer.accept(samples, receivedAt, integrity.accept(packet.toDoubleArray()))?.let { points += it }
+            val issue = integrity.accept(packet.toDoubleArray())
+            if (threshold != null || start>0) preview.accept(filtered,samples,receivedAt,integrity.mainsOnly,issue,start>0)
+            analyzer.accept(samples, receivedAt, issue)?.let {
+                points += it
+                if (start > 0) {
+                    val filteredFrame = requireNotNull(preview.comparison)
+                    audits.forEachIndexed { i,audit ->
+                        val report=audit.accept(filteredFrame,it,processed.size/200,preview.spectralSeconds,false)
+                        reports.add("N=${i+1};event=${report.event};${report.details}")
+                    }
+                    val rm = preview.value(FeedbackMetric.RMSSD,receivedAt)
+                    if (rm != null || it.rmssd!=null || preview.value(FeedbackMetric.NUHF,receivedAt)!=null) {
+                        println("RM_AUDIT t=${receivedAt-start} control=${it.rmssd} ref=$rm freq=${preview.value(FeedbackMetric.NUHF,receivedAt)}")
+                    }
+                }
+                if (threshold != null) {
+                    val hr = preview.value(FeedbackMetric.HEART_RATE,receivedAt)
+                    if (integrity.mainsOnly) held++
+                    if (hr != null) recovered++
+                    if (receivedAt-previousAt !in 800..1500) streak=0
+                    previousAt=receivedAt
+                    if (hr != null && hr >= threshold) {
+                        beyond++
+                        if (++streak == 3) runs++
+                    } else streak=0
+                }
+            }
             previousSequence = packetSequence
             packet.clear()
         }
@@ -45,6 +96,17 @@ class RealWristbandReplayTest {
             }
         }
         flush()
+        if(start>0) {
+            for (a in audits) {
+                println("SHADOW_SUMMARY baseline=${a.baseline} frames=${a.frames} extra=${a.recovered} crossed=${a.crossings} triggers=${a.triggers}")
+                assertNotNull(a.baseline)
+            }
+            System.getenv("ECG_AUDIT_OUTPUT")?.let { File(it).writeText(reports.joinToString("\n")) }
+        }
+        if (threshold != null) {
+            println("FILTERED_AUDIT threshold=$threshold held=$held recovered=$recovered beyond=$beyond runsOfThree=$runs")
+            assertTrue(beyond <= recovered && recovered <= held)
+        }
         val valid = points.filter { it.heartRate != null }
         println("REAL_REPLAY total=${points.size} valid=${valid.size} quality=${points.groupingBy { it.qualityIssue ?: "OK" }.eachCount()}")
         println("REAL_REPLAY HR=" + valid.map { String.format(java.util.Locale.US, "%.1f", it.heartRate) })

@@ -228,12 +228,15 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         selectedId = id
         return id
     }
-    private suspend fun stopLocked() {
+    private suspend fun stopLocked(resetCountdown: Boolean = false) {
         val state = readStatus()
-        if (state.state == TherapyState.IDLE && state.intensity == 0) return
+        if (!resetCountdown && state.state == TherapyState.IDLE && state.intensity == 0) return
         result(0x12, Sj01Protocol.control(false, state.modeId), 12)
         val actual = readStatus()
         check(actual.state == TherapyState.IDLE && actual.intensity == 0) { "停止或零档尚未确认：$actual" }
+        if (resetCountdown && (actual.totalSeconds <= 0 || actual.remainingSeconds != actual.totalSeconds)) {
+            android.util.Log.w("SJ01", "已确认停止，倒计时复位未确认：剩余${actual.remainingSeconds}秒 / 总时长${actual.totalSeconds}秒")
+        }
     }
     fun start(param: StimParam, modeId: Int? = null) {
         val expected = generation
@@ -518,9 +521,18 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 valid()
                 tracked("设置目标档位 $target 0x11") { result(0x11, Sj01Protocol.intensity(target), 2) }
                 valid()
-                val actual = tracked("最终状态回读 0x10") { readStatus() }
+                var actual = tracked("最终状态回读 0x10") { readStatus() }
+                // A same-mode zero reading may precede application of the acknowledged level.
+                // Anything already delivering at the wrong level goes to the stop path immediately.
+                if (target > 0 && actual.modeId == modeId &&
+                    actual.state == TherapyState.RUNNING && actual.intensity == 0) {
+                    delay(120)
+                    valid()
+                    actual = tracked("目标模式零档复核 0x10") { readStatus() }
+                }
+                valid()
                 check(actual.state == TherapyState.RUNNING && actual.modeId == modeId && actual.intensity == target) {
-                    "模式切换后的状态、模式或档位未确认"
+                    "预期运行、模式 $modeId、$target 档，回读为${actual.state.label}、模式 ${actual.modeId}、${actual.intensity} 档"
                 }
             } catch (error: Exception) {
                 val failure = "切换模式 $modeId 失败，步骤=$step：${error.message}"
@@ -532,12 +544,16 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
             }
         }
     }
-    suspend fun adjustLoopIntensityConfirmed(lease: LoopLease, modeId: Int, level: Int, confirmed: () -> Unit) {
+    suspend fun adjustLoopIntensityConfirmed(lease: LoopLease, modeId: Int, level: Int,
+        canAdjust: () -> Boolean, confirmed: () -> Unit): Boolean {
         val expected = generation
-        connectionTransaction {
+        return connectionTransaction {
+            if (!canAdjust()) return@connectionTransaction false
             check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady && expected == generation) { "调档已取消或连接失效" }
             require(level in 0..maximumLevel)
             val before = readStatus()
+            // The session can start an automatic switch while the BLE read suspends.
+            if (!canAdjust()) return@connectionTransaction false
             check(before.state == TherapyState.RUNNING && before.modeId == modeId) { "模式正在切换，请稍后调档" }
             check(expected == generation) { "调档已取消" }
             result(0x11, Sj01Protocol.intensity(level), 2)
@@ -546,12 +562,14 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 actual.modeId == modeId && actual.intensity == level) { "设备未确认调档，请检查设备" }
             // Update the plan before releasing the mutex to a queued A/B switch.
             confirmed()
+            true
         }
     }
     suspend fun stopLoopConfirmed(lease: LoopLease) {
         connectionTransaction {
             check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration) { "闭环连接已变化，旧停止操作已取消" }
-            stopLocked()
+            // SJ01 resets the current mode timer on an explicit STOP, even when idle.
+            stopLocked(resetCountdown = true)
         }
     }
     fun releaseLoop(lease: LoopLease) { parameterSessions.remove(lease.token); if (loopOwner === lease.token) loopOwner = null }

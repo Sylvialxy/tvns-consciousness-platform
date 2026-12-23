@@ -703,6 +703,23 @@ object EcgProcessor {
         return size
     }
 
+    /** Formal wrist path: observed beats only, using the same local detector as RMSSD. */
+    internal fun controlSpectrum(data: DoubleArray): HrvFrequencyMetrics {
+        val invalid = HrvFrequencyMetrics(0.0,0.0,0.0,0.0,0.0)
+        if (data.size < 6000 || data.any { !it.isFinite() }) return invalid
+        val peaks = TriggerRPeakDetector.detectLocally(data)
+        val rr = peaks.zipWithNext { a,b -> (b-a)*5.0 }
+        // The MAD and median filters depend on value only. Preserve original beat times.
+        val accepted = filterAbnormalRRIntervals(rr).toSet()
+        val indices = rr.indices.filter { rr[it] in accepted && rr[it] in 300.0..2000.0 }
+        if (indices.size < 20 || indices.size < rr.size*0.70 ||
+            indices.sumOf { rr[it] } < data.size*5.0*2/3) return invalid
+        val times = DoubleArray(indices.size) { peaks[indices[it]+1]/200.0 }
+        if (data.size/200.0-times.last()>3 || times.first()>3 ||
+            (1 until times.size).any { times[it]-times[it-1]>3 }) return invalid
+        return spectrumFromIntervals(DoubleArray(indices.size) { rr[indices[it]] },times)
+    }
+
     fun calculateHrvFrequencyMetrics(ecgData: DoubleArray): HrvFrequencyMetrics {
         // 1. 检测 R 峰
         val rPeakIndices = detectRPeaks(ecgData)
@@ -719,13 +736,17 @@ object EcgProcessor {
         // 三级异常值过滤
         val rrIntervalsMs = filterAbnormalRRIntervals(allRrIntervalsMs).toDoubleArray()
 
+        return spectrumFromIntervals(rrIntervalsMs,null)
+    }
+
+    private fun spectrumFromIntervals(rrIntervalsMs: DoubleArray, beatTimes: DoubleArray?): HrvFrequencyMetrics {
         if (rrIntervalsMs.size < 4) {
             return HrvFrequencyMetrics(0.0, 0.0, 0.0, 0.0, 0.0)
         }
 
         // 3. 重采样 (4Hz)
         val targetFs = 4.0
-        val resampledData = resampleDataCorrectly(rrIntervalsMs, targetFs)
+        val resampledData = resampleDataCorrectly(rrIntervalsMs, targetFs, beatTimes)
 
         // 检查数据有效性
         if (resampledData.isEmpty()) {
@@ -815,7 +836,7 @@ object EcgProcessor {
      * @param nnIntervalsMs: RR间期数组（毫秒）
      * @param fs: 目标采样率 (Hz)
      */
-    private fun resampleDataCorrectly(nnIntervalsMs: DoubleArray, fs: Double): DoubleArray {
+    private fun resampleDataCorrectly(nnIntervalsMs: DoubleArray, fs: Double, beatTimes: DoubleArray? = null): DoubleArray {
         if (nnIntervalsMs.isEmpty()) return DoubleArray(0)
 
         // 1. 构建原始时间轴 (Cumulative Time)
@@ -824,7 +845,7 @@ object EcgProcessor {
         var currentTime = 0.0
         for (i in nnIntervalsMs.indices) {
             currentTime += nnIntervalsMs[i] / 1000.0 // 时间轴单位必须是秒
-            xTime[i] = currentTime
+            xTime[i] = beatTimes?.get(i) ?: currentTime
         }
 
         val totalDuration = xTime.last()

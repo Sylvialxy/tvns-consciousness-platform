@@ -1,6 +1,7 @@
 package com.example.platform.ui.fragments
 
 import android.content.Context
+import androidx.core.view.doOnPreDraw
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -45,9 +46,9 @@ class PresetFragment : Fragment() {
     private lateinit var tvSingleHint: TextView
 
     // 自定义参数视图 (StimulationParamView)
-    private lateinit var paramViewEnhanced: StimParamView
-    private lateinit var paramViewMaintenance: StimParamView
-    private lateinit var paramViewSingle: StimParamView
+    private val paramViewEnhanced: StimParamView get()=parameterForm(R.id.param_view_enhanced)
+    private val paramViewMaintenance: StimParamView get()=parameterForm(R.id.param_view_maintenance)
+    private val paramViewSingle: StimParamView get()=parameterForm(R.id.include_param_single)
 
 
     // 按钮
@@ -70,12 +71,32 @@ class PresetFragment : Fragment() {
         initViews(view)
         view.findViewById<View>(R.id.chip_loop).visibility=View.GONE
         view.findViewById<View>(R.id.chip_bayes).visibility=View.GONE
-        setupListeners()
-
-        // 默认选中第一个策略 (固定单参数)
-        updateUIForStrategy(R.id.chip_fixed)
-        setupDeviceDefaults(view)
+        btnConfirm.isEnabled=false
+        view.doOnPreDraw {
+            viewLifecycleOwner.lifecycleScope.launch {
+                suspend fun nextFrame()=kotlinx.coroutines.suspendCancellableCoroutine<Unit> { c ->
+                    view.postOnAnimation { if(c.isActive)c.resumeWith(Result.success(Unit)) }
+                }
+                if(arguments?.getBoolean("trendEntry")==true) {
+                    nextFrame();paramViewEnhanced
+                    nextFrame();paramViewMaintenance
+                    cgStrategies.check(R.id.chip_trend);updateUIForStrategy(R.id.chip_trend)
+                } else { nextFrame();updateUIForStrategy(R.id.chip_fixed) }
+                setupListeners();btnConfirm.isEnabled=true;setupDeviceDefaults(view)
+            }
+        }
     }
+
+    private fun parameterForm(id:Int):StimParamView {
+        val holder=requireView().findViewById<android.widget.FrameLayout>(id)
+        return (holder.getChildAt(0) as? StimParamView) ?: StimParamView(requireContext()).also {
+            holder.addView(it,android.widget.FrameLayout.LayoutParams(-1,-2))
+        }
+    }
+
+    private fun activeParameterForms():List<StimParamView> =
+        if(cgStrategies.checkedChipId in listOf(R.id.chip_fixed,R.id.chip_bayes))listOf(paramViewSingle)
+        else listOf(paramViewEnhanced,paramViewMaintenance)
 
     private fun setupDeviceDefaults(root:View) {
         val main=requireActivity() as com.example.platform.controller.MainActivity
@@ -111,12 +132,13 @@ class PresetFragment : Fragment() {
         var modes=emptyList<com.example.platform.sj01.Sj01Mode>()
         var defaults:Pair<StimParam,StimParam>?=null
         fun apply(a:StimParam,b:StimParam) {
-            paramViewSingle.setParams(a);paramViewEnhanced.setParams(a);paramViewMaintenance.setParams(b)
+            if(cgStrategies.checkedChipId in listOf(R.id.chip_fixed,R.id.chip_bayes))paramViewSingle.setParams(a)
+            else {paramViewEnhanced.setParams(a);paramViewMaintenance.setParams(b)}
         }
         fun fill(mode:com.example.platform.sj01.Sj01Mode,first:Boolean) {
             try {
                 val param=com.example.platform.sj01.StrategyModeDefaults.fromMode(mode)
-                if(first) { paramViewSingle.setParams(param);paramViewEnhanced.setParams(param);primary.text="固定 / 增强：模式 ${mode.id}" }
+                if(first) { if(cgStrategies.checkedChipId in listOf(R.id.chip_fixed,R.id.chip_bayes))paramViewSingle.setParams(param) else paramViewEnhanced.setParams(param);primary.text="固定 / 增强：模式 ${mode.id}" }
                 else { paramViewMaintenance.setParams(param);secondary.text="维持：模式 ${mode.id}" }
                 status.text="已回填模式 ${mode.id} 的可编辑参数 · 初始0档 · 确认仅保存表单配置"
             } catch(e:Exception) { Toast.makeText(context,e.message,Toast.LENGTH_LONG).show() }
@@ -136,7 +158,8 @@ class PresetFragment : Fragment() {
         fun read() {
             if(viewModel.interventionManager.running.value) { status.text="请先结束当前干预再读取配置";return }
             reload.isEnabled=false;restore.isEnabled=false;primary.isEnabled=false;secondary.isEnabled=false;btnConfirm.isEnabled=false
-            listOf(paramViewSingle,paramViewEnhanced,paramViewMaintenance).forEach { it.setEditable(false) }
+            val forms=activeParameterForms()
+            forms.forEach { it.setEditable(false) }
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
                     val (state,list)=main.tvnsController.readLoopSetup()
@@ -150,12 +173,13 @@ class PresetFragment : Fragment() {
                 } catch(e:Exception) { status.text="读取未完成：${e.message}。保留现有表单，可连接设备后重读。" }
                 finally {
                     reload.isEnabled=true;restore.isEnabled=true;primary.isEnabled=true;secondary.isEnabled=true;btnConfirm.isEnabled=true
-                    listOf(paramViewSingle,paramViewEnhanced,paramViewMaintenance).forEach { it.setEditable(true) }
+                    forms.forEach { it.setEditable(true) }
                 }
             }
         }
         reload.setOnClickListener { read() }
-        read()
+        if(main.tvnsController.status.value!=null) read()
+        else status.text="连接刺激设备后，可点击重新读取"
     }
 
     private fun initViews(view: View) {
@@ -170,11 +194,6 @@ class PresetFragment : Fragment() {
 
         cardThresholdLimits = view.findViewById(R.id.card_threshold_limits)
         tvSingleHint = view.findViewById(R.id.tv_single_hint)
-
-        paramViewEnhanced = view.findViewById(R.id.param_view_enhanced)
-        paramViewMaintenance = view.findViewById(R.id.param_view_maintenance)
-
-        paramViewSingle = view.findViewById(R.id.include_param_single)
 
         layoutLoopConfig = view.findViewById(R.id.layout_loop_config)
         etLoopCount = view.findViewById(R.id.et_loop_count)
@@ -410,7 +429,7 @@ class PresetFragment : Fragment() {
             viewModel.interventionManager.applyConfig(config)
             Toast.makeText(context, "策略已保存，请在干预页点击开始", Toast.LENGTH_SHORT).show()
             // 可选：自动跳转或关闭 Fragment
-            popFragment()
+            if(arguments?.getBoolean("trendEntry")==true) (requireActivity() as com.example.platform.controller.MainActivity).onModeChanged(com.example.platform.logic.AppMode.tVNS) else popFragment()
         }
     }
 }

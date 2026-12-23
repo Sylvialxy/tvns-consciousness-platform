@@ -1,5 +1,7 @@
 package com.example.platform.ui.widgets
 
+import com.example.platform.logic.heartrate.MetricTrendSeries
+import com.example.platform.logic.heartrate.MetricTrendSeries.Point
 import android.content.Context
 import android.graphics.*
 import android.view.View
@@ -10,23 +12,26 @@ import kotlin.math.floor
 
 /** Continuous display-only interpolation between observed rates; never feeds control or recording. */
 class HeartRateTrendView(context: Context) : View(context) {
-    private data class Point(val at: Long, val hr: Double?)
     enum class Stage { CONFIRMING, STIMULATING }
     private data class Band(val start: Long, var end: Long?, val stage: Stage)
     private val bands = ArrayDeque<Band>()
-    private val points = ArrayDeque<Point>()
+    private val series = MetricTrendSeries()
+    private var displayAnchor:Point?=null
+    var intervalSeconds = 1
+    var hasCurrentValue = false
+    var unavailableReason = "等待有效指标"
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    var preparing = false
+    var preparationLabel = ""
     var threshold: Double? = null
     var metricLabel = "心率"
     var falling = false
     var status = "等待心率数据"
     var statusColor = Color.parseColor("#2563EB")
-    private var lastInputAt = -1L
-    private var lastObservedAt: Long? = null
     private var axisLow = 60.0
     private var axisHigh = 110.0
     private val density = resources.displayMetrics.density
-    fun reset() { points.clear(); bands.clear(); threshold = null; lastInputAt = -1; lastObservedAt = null; axisLow = 60.0; axisHigh = 110.0; invalidate() }
+    fun reset() { lastReference=null;displayAnchor=null;series.reset(); bands.clear(); threshold = null; hasCurrentValue=false; axisLow = 60.0; axisHigh = 110.0; invalidate() }
     /** Actual control phases only; interpolated display points never create a band. */
     fun setStage(at: Long, stage: Stage?) {
         val open = bands.lastOrNull()?.takeIf { it.end == null }
@@ -36,17 +41,13 @@ class HeartRateTrendView(context: Context) : View(context) {
         while (bands.size > 256) bands.removeFirst()
         invalidate()
     }
-    fun add(at: Long, hr: Double?) {
-        if (at <= lastInputAt) return
-        lastInputAt = at
-        val measured = hr?.takeIf { it.isFinite() }
-        // Keep a complete historical picture during a long wait instead of
-        // scrolling the last good curve away or retaining unbounded nulls.
-        if (measured == null && lastObservedAt?.let { at-it > 5000 } == true) { invalidate(); return }
-        if (measured != null) lastObservedAt = at
-        points.addLast(Point(at, measured))
-        while (points.isNotEmpty() && at - points.first().at > 65000) points.removeFirst()
-        invalidate()
+    private var lastReference: Long? = null
+    fun add(at: Long, hr: Double?, reference: Boolean = false) {
+        if(series.add(at,hr)) {
+            if(reference) lastReference=at
+            if(hr!=null && hr.isFinite())displayAnchor=Point(at,hr)
+            invalidate()
+        }
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -54,10 +55,21 @@ class HeartRateTrendView(context: Context) : View(context) {
         val left = 34f * density; val right = width - 12f * density
         val top = 32f * density; val bottom = height - 24f * density
         if (bottom <= top || right <= left) return
-        val end = lastObservedAt?.let { minOf(SystemClock.elapsedRealtime(), it + 5000) }
-            ?: points.lastOrNull()?.at ?: 0L
-        val start = end - 60000
-        val visible = points.filter { it.at in start..end }
+        if(preparing) {
+            paint.textSize=13f*density; paint.typeface=Typeface.DEFAULT_BOLD
+            val text=preparationLabel
+            val tw=paint.measureText(text); val cx=(left+right)/2; val cy=(top+bottom)/2
+            color("#EFF6FF");canvas.drawRoundRect(cx-tw/2-12*density,cy-18*density,cx+tw/2+12*density,cy+12*density,16*density,16*density,paint)
+            color("#0F766E");canvas.drawText(text,cx-tw/2,cy,paint);paint.typeface=Typeface.DEFAULT
+            return
+        }
+        // The viewport follows time even when valid physiological results are unavailable.
+        val end=SystemClock.elapsedRealtime()
+        val window=series.window(end)
+        val start=window.start
+        val visible=window.points
+        val maxGapMs=intervalSeconds.coerceAtLeast(1)*1500L+500
+        val waiting=!hasCurrentValue || window.ageMs?.let { it>maxGapMs }!=false
         val values = visible.mapNotNull { it.hr } + listOfNotNull(threshold)
         if (metricLabel != "心率" && values.isNotEmpty()) {
             val low = values.minOrNull()!!; val high = values.maxOrNull()!!
@@ -76,14 +88,8 @@ class HeartRateTrendView(context: Context) : View(context) {
         paint.textSize = 11f * density
         paint.color = statusColor; paint.style = Paint.Style.FILL; paint.pathEffect = null
         paint.typeface = Typeface.DEFAULT_BOLD
-        canvas.drawText(status, left, 17f * density, paint)
+        canvas.drawText(status.take(24), (right-paint.measureText(status.take(24))).coerceAtLeast(left), 17f * density, paint)
         paint.typeface = Typeface.DEFAULT
-        if (visible.none { it.hr != null }) {
-            color("#94A3B8");paint.textSize=13f*density
-            val message="开始后显示${metricLabel}与触发阈值"
-            canvas.drawText(message,((left+right-paint.measureText(message))/2).coerceAtLeast(left),(top+bottom)/2,paint)
-            return
-        }
         threshold?.let { target ->
             color("#FFF7F7"); canvas.drawRect(left, if(falling) y(target).coerceIn(top,bottom) else top, right, if(falling) bottom else y(target).coerceIn(top,bottom), paint)
         }
@@ -95,6 +101,7 @@ class HeartRateTrendView(context: Context) : View(context) {
             canvas.drawRect(x(maxOf(start, band.start)), top,
                 x(minOf(end, band.end ?: end)), bottom, paint)
         }
+        val gaps=window.gaps(maxGapMs,intervalSeconds.coerceAtLeast(1)*1000L)
         for (i in 0..((hi - lo) / step).toInt()) {
             val value = lo + step * i
             color("#E2E8F0"); paint.strokeWidth = density; canvas.drawLine(left, y(value), right, y(value), paint)
@@ -140,28 +147,31 @@ class HeartRateTrendView(context: Context) : View(context) {
             canvas.drawPath(path, paint)
             run.clear()
         }
-        // Preserve each point's actual timestamp. Missing spans are bridged by
-        // the same bounded blue curve, without adding samples to the source.
-        val observed = visible.filter { it.hr != null }.toMutableList()
-        // Short waits extend the last measured value horizontally for display.
-        // This list is local to drawing and never reaches recording or control.
-        observed.lastOrNull()?.let { last ->
-            if (end > last.at && end-last.at <= 5000) observed += Point(end, last.hr)
+        // Display-only interpolation and last-value hold; never stored in the sample series.
+        val displayPoints=visible.filter { it.hr!=null }.toMutableList()
+        if(displayPoints.isEmpty())displayAnchor?.let { displayPoints+=Point(start,it.hr) }
+        displayPoints.lastOrNull()?.let { if(it.at<end)displayPoints+=Point(end,it.hr) }
+        run.addAll(displayPoints);drawRun()
+        val lastMeasured=displayPoints.lastOrNull()
+        lastMeasured?.let { point ->
+            color("#FFFFFF");canvas.drawCircle(x(point.at),y(point.hr!!),4*density,paint)
+            color("#2563EB");canvas.drawCircle(x(point.at),y(point.hr!!),2.5f*density,paint)
         }
-        run.addAll(observed)
-        drawRun()
-        observed.lastOrNull()?.let { point ->
-            point.hr?.let { value ->
-                color("#FFFFFF"); canvas.drawCircle(x(point.at), y(value), 4 * density, paint)
-                color("#2563EB"); canvas.drawCircle(x(point.at), y(value), 2.5f * density, paint)
-            }
+        if(lastMeasured==null) {
+            color("#64748B");paint.textSize=12f*density
+            val message=if(waiting)unavailableReason else "等待有效${metricLabel}"
+            canvas.drawText(message.take(26),((left+right-paint.measureText(message.take(26)))/2).coerceAtLeast(left),(top+bottom)/2,paint)
         }
         color("#64748B"); paint.textSize = 9.5f * density
-        val waiting = lastObservedAt?.let { SystemClock.elapsedRealtime()-it > 5000 } == true
-        canvas.drawText(if(waiting) "最近一次心率趋势" else "最近 60 秒", left, height - 5 * density, paint)
-        if (visibleBands.isNotEmpty()) {
-            val legend = "橙：越阈确认  紫：B 运行"
-            canvas.drawText(legend, maxOf(left, right - paint.measureText(legend)), height - 5 * density, paint)
+        val ageSeconds=window.ageMs?.div(1000)
+        val footer=if(lastReference?.let { it >= start } == true) "近60秒 · 含滤波参考值（不参与触发）" + if(waiting || gaps.isNotEmpty()) " · 含补线" else ""
+            else if(waiting && ageSeconds!=null) "近60秒 · 显示补线，上次有效值${ageSeconds}秒前"
+            else if(gaps.isNotEmpty()) "近60秒 · 含显示补线" else "最近 60 秒"
+        canvas.drawText(footer,left,height-5*density,paint)
+        if(visibleBands.isNotEmpty()) {
+            val legend="橙：越阈确认  紫：B 运行"
+            if(paint.measureText(footer)+paint.measureText(legend)+12*density<right-left)
+                canvas.drawText(legend,right-paint.measureText(legend),height-5*density,paint)
         }
     }
 }

@@ -28,6 +28,8 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
     private lateinit var emptyText: TextView
     private lateinit var recordsScroll: NestedScrollView
     private lateinit var recordsContainer: LinearLayout
+    private var loadJob: kotlinx.coroutines.Job? = null
+    private data class RecordItem(val directory: File, val title: String, val description: String)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         emptyText = view.findViewById(R.id.empty_text)
@@ -40,15 +42,84 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
     }
 
     private fun refreshRecords() {
-        val records = sessionRoot().listFiles()?.filter { it.isDirectory }
-            ?.sortedByDescending { it.name }.orEmpty()
+        loadJob?.cancel()
+        val root = sessionRoot()
         recordsContainer.removeAllViews()
-        emptyText.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
-        recordsScroll.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
-        records.forEach { recordsContainer.addView(createRecordCard(it)) }
+        emptyText.text="正在读取记录…"
+        emptyText.visibility=View.VISIBLE;recordsScroll.visibility=View.GONE
+        loadJob=viewLifecycleOwner.lifecycleScope.launch {
+            val records=try {
+                withContext(Dispatchers.IO) { root.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }.orEmpty() }
+            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch(error:Exception) { emptyText.text="记录读取失败，请返回后重试";return@launch }
+            emptyText.text="暂无使用记录"
+            emptyText.visibility=if(records.isEmpty())View.VISIBLE else View.GONE
+            recordsScroll.visibility=if(records.isEmpty())View.GONE else View.VISIBLE
+            var shown=0
+            suspend fun appendPage() {
+                val end=(shown+20).coerceAtMost(records.size)
+                val page=withContext(Dispatchers.IO) {
+                    records.subList(shown,end).map { dir ->
+                        val id=dir.name
+                        val events = File(dir, "session_${id}_events.csv")
+                        val loopType = readLoopType(events)
+                        RecordItem(dir,formatSessionTime(id),"会话编号：$id\n闭环类型：$loopType\nECG：${fileSize(File(dir,"session_${id}_ecg.csv"))}　事件：${fileSize(File(dir,"session_${id}_events.csv"))}")
+                    }
+                }
+                for(item in page) {
+                    recordsContainer.addView(createRecordCard(item));shown++
+                    if(shown%4==0) kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+                        recordsContainer.postOnAnimation { if(continuation.isActive)continuation.resumeWith(Result.success(Unit)) }
+                    }
+                }
+                if(shown<records.size) {
+                    recordsContainer.addView(MaterialButton(requireContext()).apply {
+                        text="加载更多（$shown/${records.size}）";isAllCaps=false
+                        setOnClickListener {
+                            recordsContainer.removeView(this)
+                            loadJob=viewLifecycleOwner.lifecycleScope.launch { appendPage() }
+                        }
+                    })
+                }
+            }
+            appendPage()
+        }
     }
 
-    private fun createRecordCard(directory: File): View {
+    private fun readLoopType(events: File): String {
+        if (!events.isFile) return "无事件记录"
+        val starts = linkedSetOf<String>()
+        val baselines = linkedSetOf<String>()
+        val metricPattern = Regex("""(?:^|;)metric=([^;]+)""")
+        return try {
+            events.useLines { lines ->
+                lines.forEach { line ->
+                    // The first five fields contain metadata. Details can contain commas.
+                    val columns = line.split(',', limit = 6)
+                    if (columns.size != 6 || columns[3].trim('"') != "CLOSED_LOOP") return@forEach
+                    val target = when (columns[2].trim('"')) {
+                        "SESSION_START" -> starts
+                        "METRIC_BASELINE" -> baselines
+                        else -> return@forEach
+                    }
+                    val metric = metricPattern.find(columns[5])?.groupValues?.get(1)?.trim('"', ' ')
+                    target.add(when (metric?.uppercase(Locale.ROOT)) {
+                        "心率", "HEART_RATE" -> "心率"
+                        "RMSSD" -> "RMSSD"
+                        "NUHF" -> "nuHF"
+                        "LF/HF", "LF_HF" -> "LF/HF"
+                        else -> "指标未记录"
+                    })
+                }
+            }
+            starts.ifEmpty { baselines }.joinToString(" / ").ifEmpty { "未记录闭环" }
+        } catch (_: java.io.IOException) {
+            "事件读取失败"
+        }
+    }
+
+    private fun createRecordCard(item: RecordItem): View {
+        val directory=item.directory
         val sessionId = directory.name
         val ecgFile = File(directory, "session_" + sessionId + "_ecg.csv")
         val eventsFile = File(directory, "session_" + sessionId + "_events.csv")
@@ -67,13 +138,13 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         body.addView(TextView(requireContext()).apply {
-            text = formatSessionTime(sessionId)
+            text = item.title
             textSize = 17f
             setTextColor(android.graphics.Color.parseColor("#1E293B"))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         body.addView(TextView(requireContext()).apply {
-            text = "会话编号：" + sessionId + "\nECG：" + fileSize(ecgFile) + "　事件：" + fileSize(eventsFile)
+            text = item.description
             textSize = 13f
             setTextColor(android.graphics.Color.parseColor("#64748B"))
             setPadding(0, dp(6), 0, dp(8))
@@ -126,7 +197,7 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
                         }
                         progress.dismiss()
                         val result=MaterialAlertDialogBuilder(requireContext()).setTitle("导出完成 · $rate Hz")
-                            .setMessage(if(rate==250) "原始CSV已直接复制（未重采样）：$path\n250 Hz / 4 ms" else "保存位置：$path\n\n验证：ECG文件的 output_rate_hz 应为 $rate；相邻 estimated_time_ms 相差约 ${1000.0/rate} ms。原始采样率 source_rate_hz 为250。")
+                            .setMessage(if(rate==250) "原始采样值已保留（未重采样）：$path\n250 Hz / 4 ms" else "保存位置：$path\n\n验证：ECG文件的 output_rate_hz 应为 $rate；相邻 estimated_time_ms 相差约 ${1000.0/rate} ms。")
                             .setPositiveButton("知道了",null).show()
                         tintRecordDialog(result)
                     } catch(error:Exception) {
@@ -155,10 +226,11 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
             .setMessage("将删除 App 内保存的 ECG 和事件数据。下载目录中已经导出的副本不会被删除。")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除") { _, _ ->
-                if (directory.deleteRecursively()) {
-                    Toast.makeText(requireContext(), "记录已删除", Toast.LENGTH_SHORT).show()
-                    refreshRecords()
-                } else Toast.makeText(requireContext(), "删除失败", Toast.LENGTH_SHORT).show()
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val deleted=withContext(Dispatchers.IO) { directory.deleteRecursively() }
+                    if(deleted) { Toast.makeText(requireContext(),"记录已删除",Toast.LENGTH_SHORT).show();refreshRecords() }
+                    else Toast.makeText(requireContext(),"删除失败",Toast.LENGTH_SHORT).show()
+                }
             }.show()
         tintRecordDialog(dialog)
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setTextColor(android.graphics.Color.parseColor("#B91C1C"))

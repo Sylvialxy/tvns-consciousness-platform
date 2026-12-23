@@ -53,3 +53,22 @@ class BiquadNotchFilter(
         y2 = 0.0
     }
 }
+
+/** Independent causal stages for the 250 Hz wrist analysis stream. */
+internal class WristControlNotch {
+    private val first = BiquadNotchFilter(250, 50.0, 10.0)
+    private val second = BiquadNotchFilter(250, 50.0, 10.0)
+
+    fun process(input: DoubleArray) = DoubleArray(input.size) { i ->
+        val sample = input[i]
+        if (!sample.isFinite()) {
+            reset()
+            sample
+        } else second.process(first.process(sample))
+    }
+
+    fun reset() {
+        first.reset()
+        second.reset()
+    }
+}

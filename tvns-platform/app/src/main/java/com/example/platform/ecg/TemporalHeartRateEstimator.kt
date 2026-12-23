@@ -22,6 +22,16 @@ internal class TemporalHeartRateEstimator {
         recent.clear(); pending.clear()
     }
 
+    // Seed just one observation of an empty tracker. Never publish it or
+    // replace a running reference. accept() still requires a distinct new beat.
+    fun primeRecovery(rate: Double?, at: Long, beat: Long?) {
+        if (value!=null || pending.isNotEmpty() || lastCall!=at || beat==null ||
+            rate==null || rate !in 30.0..200.0 || lastBeat!=null) return
+        pending.add(rate)
+        lastBeat=beat
+        lastCandidateAt=at
+    }
+
     fun accept(candidate: Double?, at: Long, beatSample: Long?): Result {
         if (lastCall?.let { at <= it } == true) return Result(null, "等待新的心率结果")
         if (lastCandidateAt?.let { at - it > 5000 } == true) reset()

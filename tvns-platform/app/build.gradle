@@ -4,6 +4,14 @@ plugins {
     id 'kotlin-parcelize'
 }
 
+// Replay inputs are local CSV files selected at invocation time, not static fixtures.
+tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+    if (System.getenv("ECG_REPLAY_CSV") || System.getenv("ROOT_CSV")) {
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
+}
+
 android {
     namespace 'com.example.platform'
     compileSdk 34

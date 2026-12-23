@@ -6,6 +6,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WristEcgIntegrityTest {
+    @Test fun repeatedMainsRestartsObservationAndClearsAfterFiveCleanSeconds() {
+        val integrity = WristEcgIntegrity()
+        val noise = DoubleArray(250) { kotlin.math.sin(2 * Math.PI * 50 * it / 250) }
+        val clean = DoubleArray(250) { kotlin.math.sin(2 * Math.PI * 8 * it / 250) }
+        assertTrue(integrity.accept(noise)!!.contains("检出 1 次"))
+        repeat(4) { assertTrue(integrity.accept(clean)!!.contains("还需 ${4-it} 秒")) }
+        assertTrue(integrity.accept(noise)!!.contains("检出 2 次"))
+        repeat(4) { assertNotNull(integrity.accept(clean)) }
+        assertNull(integrity.accept(clean))
+        assertTrue(integrity.accept(noise)!!.contains("检出 1 次"))
+    }
     @Test fun dominantMainsAcrossPacketsIsRejectedAndCleanSignalRecovers() {
         val integrity = WristEcgIntegrity()
         val noise = DoubleArray(250) { 15.0 + 0.3 * kotlin.math.sin(2 * Math.PI * 50 * it / 250) }
