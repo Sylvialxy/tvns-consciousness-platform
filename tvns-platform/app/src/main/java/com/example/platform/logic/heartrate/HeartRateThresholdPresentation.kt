@@ -21,7 +21,8 @@ internal object HeartRateThresholdPresentation {
         val rate = fresh ?: cached
         val target = engine?.triggerThreshold
         val updating = fresh == null
-        val controlUpdating=updating || sample?.qualityIssue!=null
+        val controlIssue=sample?.let(metric::controlIssue)
+        val controlUpdating=updating || controlIssue!=null
         val progress = engine?.takeIf { it.phase == HeartRateLoopPhase.BASELINE }?.let {
             BaselineProgress(it.baselineProgressSeconds.coerceIn(0,it.config.baselineSeconds),it.config.baselineSeconds,controlUpdating)
         }
@@ -35,7 +36,7 @@ internal object HeartRateThresholdPresentation {
             HeartRateLoopPhase.PREPARING -> "写入 A 参数并启动疗程"
             HeartRateLoopPhase.BASELINE -> "${if(controlUpdating) "基线采集暂停" else "基线采集中"} · 还需 ${progress!!.remainingSeconds} 秒有效数据"
             HeartRateLoopPhase.ARMED -> when {
-                !updating && sample?.qualityIssue!=null -> "触发暂停 · 等待合格心搏"
+                !updating && controlIssue!=null -> "触发暂停 · 等待合格心搏"
                 updating -> when {
                     sample==null || now-sample.receivedAtMs !in 0..1500 -> "采集更新中断 · 等待新数据"
                     metric.displayIssue(sample)?.contains("RR")==true -> "心搏识别未通过 · 查看质量原因"
@@ -59,6 +60,7 @@ internal object HeartRateThresholdPresentation {
             HeartRateLoopPhase.COOLDOWN -> "再触发锁定中 · 剩余 $remaining 秒"
             HeartRateLoopPhase.RECOVERY -> "等待${metric.label}恢复后再次触发"
             HeartRateLoopPhase.MANUAL -> "手动控制中 · 自动触发暂停"
+            HeartRateLoopPhase.QUALITY_PAUSED -> engine.detail
             HeartRateLoopPhase.STOPPING -> "正在停止刺激"
             HeartRateLoopPhase.STOPPED -> "本次闭环已结束"
             HeartRateLoopPhase.ERROR -> { accent = "#BE123C"; "自动触发已结束 · 请查看设备状态" }

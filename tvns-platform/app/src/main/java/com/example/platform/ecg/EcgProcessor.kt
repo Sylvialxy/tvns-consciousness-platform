@@ -704,19 +704,34 @@ object EcgProcessor {
     }
 
     /** Formal wrist path: observed beats only, using the same local detector as RMSSD. */
-    internal fun controlSpectrum(data: DoubleArray): HrvFrequencyMetrics {
+    internal fun controlSpectrum(data: DoubleArray, diagnose: ((String)->Unit)?=null): HrvFrequencyMetrics {
         val invalid = HrvFrequencyMetrics(0.0,0.0,0.0,0.0,0.0)
         if (data.size < 6000 || data.any { !it.isFinite() }) return invalid
         val peaks = TriggerRPeakDetector.detectLocally(data)
         val rr = peaks.zipWithNext { a,b -> (b-a)*5.0 }
         // The MAD and median filters depend on value only. Preserve original beat times.
         val accepted = filterAbnormalRRIntervals(rr).toSet()
-        val indices = rr.indices.filter { rr[it] in accepted && rr[it] in 300.0..2000.0 }
+        // A sustained rate change can fall outside the whole-window median.
+        // Recover only runs supported on both sides, never an isolated outlier.
+        val indices = rr.indices.filter { i ->
+            val v = rr[i]
+            v in 300.0..2000.0 && (v in accepted || (
+                i >= 2 && i+2 < rr.size &&
+                (i-2..i+2).all { rr[it] in 300.0..2000.0 && abs(rr[it]-v) <= v*0.10 } &&
+                v in filterAbnormalRRIntervals(rr.subList(maxOf(0,i-5),minOf(rr.size,i+6)))
+            ))
+        }
         if (indices.size < 20 || indices.size < rr.size*0.70 ||
-            indices.sumOf { rr[it] } < data.size*5.0*2/3) return invalid
+            indices.sumOf { rr[it] } < data.size*5.0*2/3) {
+            diagnose?.invoke("coverage ${indices.size}/${rr.size}")
+            return invalid
+        }
         val times = DoubleArray(indices.size) { peaks[indices[it]+1]/200.0 }
         if (data.size/200.0-times.last()>3 || times.first()>3 ||
-            (1 until times.size).any { times[it]-times[it-1]>3 }) return invalid
+            (1 until times.size).any { times[it]-times[it-1]>3 }) {
+            diagnose?.invoke("gap ${times.first()} ${times.last()} ${(1 until times.size).maxOf { times[it]-times[it-1] }} rr=$rr")
+            return invalid
+        }
         return spectrumFromIntervals(DoubleArray(indices.size) { rr[indices[it]] },times)
     }
 

@@ -73,6 +73,12 @@ class StreamingEcgResampler(
     }
 
     private fun filter(sample: Double): Double {
+        // Extend the first value to the left instead of adding a step from zero.
+        // No synthetic output samples or timestamps are inserted.
+        if (historySize == 0 && inputRateHz == 250 && outputRateHz == 200 && sample.isFinite()) {
+            history.fill(sample)
+            historySize = history.size
+        }
         history[historyIndex] = sample
         historyIndex = (historyIndex + 1) % history.size
         if (historySize < history.size) historySize++

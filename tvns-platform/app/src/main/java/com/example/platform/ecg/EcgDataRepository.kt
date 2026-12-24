@@ -483,14 +483,15 @@ class EcgDataRepository private constructor() {
         val resampledMv = wristbandResampler.process(algorithmInputMv)
         liveSampleCount += resampledMv.size
         val integrityIssue=wristIntegrity.accept(samplesMv)
-        if (integrityIssue != null) {
+        val recoveryOnly = wristIntegrity.mainsRecoveryOnly
+        val liveResult = triggerAnalyzer.acceptControl(resampledMv, frameAt, integrityIssue, algorithmInputMv, recoveryOnly, wristIntegrity)
+        val artifact = triggerAnalyzer.artifactAtFrame
+        if (integrityIssue != null || artifact) {
             frequencyGeneration++
             frequencyUpdatedAtMs=0L; lfHfUpdatedAtMs=0L; nuHfValue=null;lfHfValue=null; _liveFrequency.value = null
         }
-        val recoveryOnly = wristIntegrity.mainsRecoveryOnly
-        val liveResult = triggerAnalyzer.acceptControl(resampledMv, frameAt, integrityIssue, algorithmInputMv, recoveryOnly)
         val batches = spectrumWindow.acceptControl(resampledMv, integrityIssue, recoveryOnly,
-            liveResult != null, triggerAnalyzer.verifiedTailSamples)
+            liveResult != null, triggerAnalyzer.verifiedTailSamples, artifact)
         for (batch in batches) {
             val snapshot = batch.samples
             val targets = batch.targets

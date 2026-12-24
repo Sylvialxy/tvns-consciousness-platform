@@ -1,9 +1,14 @@
 package com.example.platform.ui.fragments
 
+import android.content.ContentValues
+import android.provider.MediaStore
+import com.example.platform.wristband.SessionBackup
+import kotlinx.coroutines.ensureActive
 import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
 import android.view.View
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -25,6 +30,17 @@ import java.util.Locale
 
 class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
     private var exporting=false
+    private var deleting=false
+    private lateinit var count: TextView
+    private lateinit var date: MaterialButton
+    private lateinit var backup: MaterialButton
+    private lateinit var more: MaterialButton
+    private val selectedIds = linkedSetOf<String>()
+    private lateinit var selectionRow: LinearLayout
+    private lateinit var selectAll: MaterialButton
+    private lateinit var exportSelected: MaterialButton
+    private lateinit var clearSelection: MaterialButton
+    private var day: String? = null
     private lateinit var emptyText: TextView
     private lateinit var recordsScroll: NestedScrollView
     private lateinit var recordsContainer: LinearLayout
@@ -32,6 +48,16 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
     private data class RecordItem(val directory: File, val title: String, val description: String)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        count = view.findViewById(R.id.records_count)
+        date = view.findViewById(R.id.records_date)
+        backup = view.findViewById(R.id.records_backup)
+        more = view.findViewById(R.id.records_more)
+        selectionRow = view.findViewById(R.id.record_selection_row)
+        selectAll = view.findViewById(R.id.records_select_all)
+        exportSelected = view.findViewById(R.id.records_export_selected)
+        clearSelection = view.findViewById(R.id.records_clear)
+        savedInstanceState?.getStringArrayList("selectedSessions")?.let { selectedIds.addAll(it) }
+        day = savedInstanceState?.getString("filterDay") ?: day
         emptyText = view.findViewById(R.id.empty_text)
         recordsScroll = view.findViewById(R.id.records_scroll)
         recordsContainer = view.findViewById(R.id.records_container)
@@ -41,48 +67,179 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
         refreshRecords()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("filterDay",day)
+        outState.putStringArrayList("selectedSessions", ArrayList(selectedIds))
+    }
+
     private fun refreshRecords() {
         loadJob?.cancel()
         val root = sessionRoot()
         recordsContainer.removeAllViews()
-        emptyText.text="正在读取记录…"
-        emptyText.visibility=View.VISIBLE;recordsScroll.visibility=View.GONE
-        loadJob=viewLifecycleOwner.lifecycleScope.launch {
-            val records=try {
-                withContext(Dispatchers.IO) { root.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }.orEmpty() }
-            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch(error:Exception) { emptyText.text="记录读取失败，请返回后重试";return@launch }
-            emptyText.text="暂无使用记录"
-            emptyText.visibility=if(records.isEmpty())View.VISIBLE else View.GONE
-            recordsScroll.visibility=if(records.isEmpty())View.GONE else View.VISIBLE
-            var shown=0
-            suspend fun appendPage() {
-                val end=(shown+20).coerceAtMost(records.size)
-                val page=withContext(Dispatchers.IO) {
-                    records.subList(shown,end).map { dir ->
-                        val id=dir.name
-                        val events = File(dir, "session_${id}_events.csv")
-                        val loopType = readLoopType(events)
-                        RecordItem(dir,formatSessionTime(id),"会话编号：$id\n闭环类型：$loopType\nECG：${fileSize(File(dir,"session_${id}_ecg.csv"))}　事件：${fileSize(File(dir,"session_${id}_events.csv"))}")
-                    }
+        selectionRow.visibility = View.GONE
+        count.text = "正在统计记录…"
+        more.visibility = View.GONE
+        date.isEnabled = false
+        backup.isEnabled = false
+        emptyText.text = "正在读取记录…"
+        emptyText.visibility = View.VISIBLE
+        recordsScroll.visibility = View.GONE
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val records = try {
+                withContext(Dispatchers.IO) {
+                    if (!root.exists()) emptyList() else
+                        (root.listFiles() ?: error("无法读取目录")).filter { it.isDirectory }.sortedByDescending { it.name }
                 }
-                for(item in page) {
-                    recordsContainer.addView(createRecordCard(item));shown++
-                    if(shown%4==0) kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
-                        recordsContainer.postOnAnimation { if(continuation.isActive)continuation.resumeWith(Result.success(Unit)) }
-                    }
-                }
-                if(shown<records.size) {
-                    recordsContainer.addView(MaterialButton(requireContext()).apply {
-                        text="加载更多（$shown/${records.size}）";isAllCaps=false
-                        setOnClickListener {
-                            recordsContainer.removeView(this)
-                            loadJob=viewLifecycleOwner.lifecycleScope.launch { appendPage() }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                count.text = "记录数量未知"
+                emptyText.text = "记录读取失败，请返回后重试"
+                return@launch
+            }
+            displayRecords(records)
+        }
+    }
+
+    private fun displayRecords(all: List<File>) {
+        val dates = SessionBackup.dates(all)
+        val records = SessionBackup.select(all,day)
+        selectedIds.retainAll(all.map { it.name }.toSet())
+        selectionRow.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
+        selectAll.isEnabled = records.isNotEmpty()
+        selectAll.text = if (day == null) "全选" else "全选当天"
+        selectAll.setOnClickListener {
+            selectedIds.addAll(records.map { it.name })
+            syncSelection()
+        }
+        clearSelection.setOnClickListener {
+            selectedIds.clear()
+            syncSelection()
+        }
+        exportSelected.setOnClickListener {
+            exportRecords(all.filter { it.name in selectedIds }, true)
+        }
+        updateSelection()
+        fun label(key: String) = "${key.take(4)}-${key.substring(4,6)}-${key.takeLast(2)}"
+        date.text = (day?.let { label(it) } ?: "全部日期") + " ▾"
+        date.isEnabled = all.isNotEmpty()
+        date.setOnClickListener {
+            val keys = dates.keys.toList()
+            val options = listOf("全部日期（${all.size}）") + keys.map { "${label(it)}（${dates[it]}）" }
+            MaterialAlertDialogBuilder(requireContext()).setTitle("按采集日期筛选")
+                .setItems(options.toTypedArray()) { _, i ->
+                    loadJob?.cancel()
+                    day = keys.getOrNull(i-1)
+                    displayRecords(all)
+                }.show()
+        }
+        backup.isEnabled = records.isNotEmpty()
+        backup.text = "批量备份（${records.size}）"
+        backup.setOnClickListener { backupRecords(records) }
+        recordsContainer.removeAllViews()
+        recordsScroll.scrollTo(0,0)
+        recordsScroll.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
+        emptyText.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
+        emptyText.text = if (day == null) "暂无治疗记录" else "当天暂无记录，请选择其他日期"
+        var shown = 0
+        fun updateCount() {
+            count.text = "共 ${all.size} 条 · 当前 ${records.size} 条 · 已显示 $shown 条"
+            more.visibility = if (shown < records.size) View.VISIBLE else View.GONE
+            more.text = "加载更多（$shown/${records.size}）"
+            more.isEnabled = true
+        }
+        fun appendPage() {
+            val end = minOf(shown+20,records.size)
+            more.isEnabled = false
+            more.text = "正在加载…"
+            loadJob = viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val page = withContext(Dispatchers.IO) {
+                        records.subList(shown,end).map { dir ->
+                            val id = dir.name
+                            val events = File(dir,"session_${id}_events.csv")
+                            val loopType = readLoopType(events)
+                            val ecg = File(dir,"session_${id}_ecg.csv")
+                            RecordItem(dir,formatSessionTime(id),"会话编号：$id\n闭环类型：$loopType\nECG：${fileSize(ecg)}　事件：${fileSize(events)}")
                         }
-                    })
+                    }
+                    for (item in page) {
+                        recordsContainer.addView(createRecordCard(item))
+                        shown++
+                        if (shown % 4 == 0) kotlinx.coroutines.delay(16)
+                    }
+                    updateCount()
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    updateCount()
+                    more.text = "加载失败，点击重试"
                 }
             }
-            appendPage()
+        }
+        more.setOnClickListener { appendPage() }
+        updateCount()
+        if (records.isNotEmpty()) appendPage()
+    }
+
+    private fun backupRecords(records: List<File>) {
+        if (exporting || deleting || records.isEmpty()) return
+        exporting = true
+        val resolver = requireContext().applicationContext.contentResolver
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(java.util.Date())
+        val name = "tVNS_${day ?: "all"}_$stamp.zip"
+        val folder = "${Environment.DIRECTORY_DOWNLOADS}/tVNS/Backups"
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val progress = MaterialAlertDialogBuilder(requireContext()).setTitle("正在备份原始记录")
+            .setMessage("0 / ${records.size} 条").setCancelable(false).show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val missing = withContext(Dispatchers.IO) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME,name)
+                        put(MediaStore.Downloads.MIME_TYPE,"application/zip")
+                        put(MediaStore.Downloads.RELATIVE_PATH,folder)
+                        put(MediaStore.Downloads.IS_PENDING,1)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
+                        ?: error("无法新建备份文件")
+                    var published = false
+                    try {
+                        val worker = coroutineContext
+                        var last = 0
+                        val stream = resolver.openOutputStream(uri) ?: error("无法写入下载目录")
+                        val incomplete = SessionBackup.write(records,stream) { done ->
+                            worker.ensureActive()
+                            if (done != last) {
+                                last = done
+                                main.post {
+                                    if (progress.isShowing) progress.setMessage("$done / ${records.size} 条")
+                                }
+                            }
+                        }
+                        worker.ensureActive()
+                        check(resolver.update(uri,ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING,0)
+                        },null,null) > 0) { "无法保存备份" }
+                        published = true
+                        incomplete
+                    } finally {
+                        if (!published) runCatching { resolver.delete(uri,null,null) }
+                    }
+                }
+                val warning = if (missing.isEmpty()) "" else
+                    "\n${missing.size} 条缺少或含空的 ECG / 事件文件，详见 incomplete_sessions.txt。"
+                val result = MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(if (missing.isEmpty()) "备份完成" else "备份含不完整记录")
+                    .setMessage("共 ${records.size} 条，原始文件未改动。$warning\n$folder/$name")
+                    .setPositiveButton("知道了",null).show()
+                tintRecordDialog(result)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                Toast.makeText(requireContext(),"备份未完成，原始记录保留。${e.message}",Toast.LENGTH_LONG).show()
+            } finally {
+                exporting = false
+                progress.dismiss()
+            }
         }
     }
 
@@ -121,8 +278,6 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
     private fun createRecordCard(item: RecordItem): View {
         val directory=item.directory
         val sessionId = directory.name
-        val ecgFile = File(directory, "session_" + sessionId + "_ecg.csv")
-        val eventsFile = File(directory, "session_" + sessionId + "_events.csv")
         val card = MaterialCardView(requireContext()).apply {
             radius = dp(14).toFloat()
             cardElevation = dp(2).toFloat()
@@ -153,13 +308,28 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
+        buttons.addView(CheckBox(requireContext()).apply {
+            layoutParams = LinearLayout.LayoutParams(0,dp(48),1f)
+            text = "选择"
+            id = R.id.session_select
+            isSaveEnabled = false
+            tag = sessionId
+            contentDescription = "选择 ${item.title}"
+            setTextColor(android.graphics.Color.parseColor("#16458A"))
+            buttonTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#16458A"))
+            isChecked = sessionId in selectedIds
+            setOnCheckedChangeListener { _, checked ->
+                if (checked) selectedIds.add(sessionId) else selectedIds.remove(sessionId)
+                updateSelection()
+            }
+        })
         buttons.addView(MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "导出"
             setTextColor(android.graphics.Color.parseColor("#4F46E5"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(8) }
-            setOnClickListener { exportRecord(sessionId, ecgFile, eventsFile) }
+            setOnClickListener { exportRecords(listOf(directory), false) }
         })
         buttons.addView(MaterialButton(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "删除"
@@ -171,16 +341,27 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
         return card
     }
 
-    private fun exportRecord(sessionId: String, ecgFile: File, eventsFile: File) {
-        if (!ecgFile.exists() || !eventsFile.exists()) {
-            Toast.makeText(requireContext(), "记录文件不完整", Toast.LENGTH_SHORT).show()
-            return
+    private fun updateSelection() {
+        exportSelected.text = "导出所选（${selectedIds.size}）"
+        exportSelected.isEnabled = selectedIds.isNotEmpty()
+        exportSelected.alpha = if (selectedIds.isEmpty()) 0.65f else 1f
+        clearSelection.isEnabled = selectedIds.isNotEmpty()
+    }
+
+    private fun syncSelection() {
+        for (i in 0 until recordsContainer.childCount) {
+            val box = recordsContainer.getChildAt(i).findViewById<CheckBox>(R.id.session_select)
+            box.isChecked = (box.tag as String) in selectedIds
         }
-        if(exporting) { Toast.makeText(requireContext(),"正在导出，请稍候",Toast.LENGTH_SHORT).show();return }
+        updateSelection()
+    }
+
+    private fun exportRecords(dirs: List<File>, batch: Boolean) {
+        if (dirs.isEmpty() || deleting || exporting) return
         val settings=com.example.platform.wristband.WristbandOutputSettings(requireContext())
         val rates=intArrayOf(250,125,500,1000)
-        var selected=rates.indexOf(settings.rateHz)
-        val chooser=MaterialAlertDialogBuilder(requireContext()).setTitle("选择导出采样率")
+        var selected=rates.indexOf(settings.rateHz).coerceAtLeast(0)
+        val chooser=MaterialAlertDialogBuilder(requireContext()).setTitle("导出 ${dirs.size} 条记录 · 选择采样率")
             .setSingleChoiceItems(rates.map { if(it==250) "原始采样率（250 Hz，不重采样）" else "$it Hz" }.toTypedArray(),selected) { _,index -> selected=index }
             .setNegativeButton("取消",null)
             .setPositiveButton("开始导出") { _,_ ->
@@ -188,26 +369,44 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
                 val appContext=requireContext().applicationContext
                 exporting=true
                 val progress=MaterialAlertDialogBuilder(requireContext()).setTitle("正在导出 $rate Hz")
-                    .setMessage("正在重采样并写入下载目录。大文件可能需要较长时间，请稍候。")
-                    .setCancelable(false).show()
+                    .setMessage("正在准备文件…").setCancelable(false).show()
                 viewLifecycleOwner.lifecycleScope.launch {
                     try {
-                        val path=withContext(Dispatchers.IO) {
-                            WristbandCsvExporter(appContext).export(WristbandSessionFiles(sessionId,ecgFile,eventsFile),rate)
+                        val exporter = WristbandCsvExporter(appContext)
+                        val failed = mutableListOf<String>()
+                        var path = "Download/tVNS"
+                        for ((index,dir) in dirs.withIndex()) {
+                            val id = dir.name
+                            progress.setMessage("第 ${index+1} / ${dirs.size} 条\n$id")
+                            try {
+                                path = withContext(Dispatchers.IO) {
+                                    val ecg = File(dir,"session_${id}_ecg.csv")
+                                    val events = File(dir,"session_${id}_events.csv")
+                                    check(ecg.isFile && events.isFile && ecg.length()>0 && events.length()>0) {
+                                        "记录文件不完整"
+                                    }
+                                    exporter.export(WristbandSessionFiles(id,ecg,events),rate)
+                                }
+                                if (batch) selectedIds.remove(id)
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { failed.add("$id · ${e.message ?: "写入失败"}") }
                         }
+                        if (batch) syncSelection()
                         progress.dismiss()
-                        val result=MaterialAlertDialogBuilder(requireContext()).setTitle("导出完成 · $rate Hz")
-                            .setMessage(if(rate==250) "原始采样值已保留（未重采样）：$path\n250 Hz / 4 ms" else "保存位置：$path\n\n验证：ECG文件的 output_rate_hz 应为 $rate；相邻 estimated_time_ms 相差约 ${1000.0/rate} ms。")
-                            .setPositiveButton("知道了",null).show()
+                        val location = if (dirs.size==1) path else "Download/tVNS/会话编号/${rate}Hz"
+                        val message = buildString {
+                            append("成功 ${dirs.size-failed.size} 条，失败 ${failed.size} 条")
+                            if (failed.size < dirs.size) append("\n保存位置：$location")
+                            if (rate==250) append("\n原始采样率，不重采样")
+                            if (failed.isNotEmpty()) {
+                                if (batch) append("\n失败记录仍已勾选，可重试。")
+                                append("\n"+failed.joinToString("\n"))
+                            }
+                        }
+                        val result=MaterialAlertDialogBuilder(requireContext())
+                            .setTitle(if (failed.isEmpty()) "导出完成 · $rate Hz" else "导出未全部完成")
+                            .setMessage(message).setPositiveButton("知道了",null).show()
                         tintRecordDialog(result)
-                    } catch(error:Exception) {
-                        progress.dismiss()
-                        if(isAdded) {
-                            val result=MaterialAlertDialogBuilder(requireContext()).setTitle("导出未完成")
-                                .setMessage(error.message ?: "请重试，原始记录仍保留")
-                                .setPositiveButton("知道了",null).show()
-                            tintRecordDialog(result)
-                        }
                     } finally { exporting=false;progress.dismiss() }
                 }
             }.show()
@@ -227,7 +426,10 @@ class TreatmentRecordsFragment : Fragment(R.layout.fragment_treatment_records) {
             .setNegativeButton("取消", null)
             .setPositiveButton("删除") { _, _ ->
                 viewLifecycleOwner.lifecycleScope.launch {
-                    val deleted=withContext(Dispatchers.IO) { directory.deleteRecursively() }
+                    if (exporting || deleting) return@launch
+                    deleting = true
+                    val deleted = try { withContext(Dispatchers.IO) { directory.deleteRecursively() } }
+                        finally { deleting = false }
                     if(deleted) { Toast.makeText(requireContext(),"记录已删除",Toast.LENGTH_SHORT).show();refreshRecords() }
                     else Toast.makeText(requireContext(),"删除失败",Toast.LENGTH_SHORT).show()
                 }

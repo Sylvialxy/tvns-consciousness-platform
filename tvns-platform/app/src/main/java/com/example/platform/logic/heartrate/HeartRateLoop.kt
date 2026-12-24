@@ -50,13 +50,22 @@ data class TriggerEcgSample(
     val heartRateUpdatedAtMs: Long = receivedAtMs,
     val sourceQualityIssue: String? = null,
     val individualQualityAvailable: Boolean = false,
-    val publishedAtMs: Long = 0
-)
+    val publishedAtMs: Long = 0,
+    // Only the HR estimator is warming up. Shared ECG/RR checks still apply.
+    val hrEstimatorPending: Boolean = false,
+    val postArtifactSamples: Int = Int.MAX_VALUE,
+    val recoveredMains: Boolean = false,
+    val segmentedRmssdPairs: Int = 0
+) {
+    fun disturbanceWarning(windowSeconds: Int): String? = sourceQualityIssue ?:
+        if (postArtifactSamples < windowSeconds * 200)
+            "大幅扰动后重建窗口 ${postArtifactSamples/200}/${windowSeconds}秒" else null
+}
 
 enum class HeartRateLoopPhase(val label: String) {
     IDLE("未启动"), MANUAL("硬件手动接管，自动策略暂停"), PREPARING("等待基础刺激 A 确认"), RETURNING("等待恢复基础刺激 A"), BASELINE("采集基线"), ARMED("等待指标越阈"),
     STARTING("等待刺激启动确认"), STIMULATING("刺激中"),
-    STOPPING("等待停止确认"), COOLDOWN("A 模式运行 · 再触发锁定"), RECOVERY("A 模式运行 · 等待指标恢复"),
+    QUALITY_PAUSED("质控暂停"), STOPPING("等待停止确认"), COOLDOWN("A 模式运行 · 再触发锁定"), RECOVERY("A 模式运行 · 等待指标恢复"),
     STOPPED("已停止"), ERROR("异常，请检查设备")
 }
 
@@ -112,9 +121,30 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
     val stopReason: String get() = failure ?: endReason.ifEmpty { "闭环已结束" }
     var stopConfirmed = false
         private set
+    private var pauseRequested = false
+    private var frozenAt: Long? = null
+    private var recoveryAt = -1L
+    private var recoveryFrame = -1L
+    var pauseReason = ""
+        private set
+    val resuming get() = frozenAt != null && phase == HeartRateLoopPhase.RETURNING
+    internal fun recoveryFresh(now: Long) = recoveryAt >= 0 && now-recoveryFrame in 0..1500L &&
+        now-recoveryAt in 0..(config.metricIntervalSeconds*2000L+1500)
+    fun canContinue(now: Long) = phase == HeartRateLoopPhase.QUALITY_PAUSED && stopConfirmed &&
+        remainingSeconds(now)>0 && recoveryFresh(now)
+
+    internal fun continueAfterQuality(now: Long): List<HeartRateLoopAction> {
+        if (!canContinue(now)) return emptyList()
+        phase = HeartRateLoopPhase.RETURNING
+        stopConfirmed = false
+        deadlineMs = now + 15000
+        detail = "已确认继续，等待基础刺激 A 回读"
+        return listOf(HeartRateLoopAction.BASE)
+    }
+
     private var endedAtMs: Long? = null
     fun remainingSeconds(nowMs: Long): Long = if (totalDeadlineMs == 0L) config.totalSeconds.toLong()
-        else ((totalDeadlineMs - (endedAtMs ?: nowMs)).coerceAtLeast(0) + 999) / 1000
+        else ((totalDeadlineMs - (frozenAt ?: endedAtMs ?: nowMs)).coerceAtLeast(0) + 999) / 1000
     var detail = "等待开始"
         private set
     var deadlineMs = 0L
@@ -133,7 +163,7 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
     private var lastSampleAt: Long? = null
 
     internal fun isContinuousFrame(at: Long): Boolean =
-        lastSampleAt?.let { at-it in 1..3000 } ?: true
+        phase == HeartRateLoopPhase.QUALITY_PAUSED || (lastSampleAt?.let { at-it in 1..3000 } ?: true)
     private var lastBaselineGoodAt: Long? = null
     private var baselineValidMs = 0L
     private val baselineValues = mutableListOf<Double>()
@@ -141,18 +171,24 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
     private var recoveredSince: Long? = null
     private var failure: String? = null
     private var stoppingSession = false
+    // A reason change must never restart the overall loss-of-feedback deadline.
     private var qualityInvalidSince: Long? = null
+    private var sourceInvalidSince: Long? = null
+    private var rejectedThrough = -1L
     private val votes = ArrayDeque<Pair<Long, Boolean>>()
 
     fun start(nowMs: Long) {
         check(phase in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED, HeartRateLoopPhase.ERROR))
         phase = if (config.continuousBase) HeartRateLoopPhase.PREPARING else HeartRateLoopPhase.BASELINE
+        pauseRequested=false; frozenAt=null; recoveryAt=-1L; recoveryFrame=-1L; pauseReason=""
         baseline = null; baselineProgressSeconds = 0; sustainedSeconds = 0; triggerCount = 0
         successfulTriggers = 0; endReason = ""; endedAtMs = null;stopConfirmed=false
         totalDeadlineMs = if (config.continuousBase) 0L else nowMs + config.totalSeconds * 1000L
         baselineValues.clear(); lastBaselineGoodAt = null; baselineValidMs = 0; aboveSince = null; recoveredSince = null
         votes.clear()
         qualityInvalidSince = null
+        sourceInvalidSince = null
+        rejectedThrough = -1L
         lastSequence = -1; lastMetricAt = -1; lastSampleAt = null
         sessionAt = nowMs; deadlineMs = if (config.continuousBase) nowMs + 15000 else 0; failure = null; stoppingSession = false
         detail = "等待约${config.metricWindowSeconds}秒有效 ECG 窗口，然后累计${config.metric.label}基线"
@@ -168,6 +204,23 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
                 detail = "基础刺激 A 已确认，累计刺激期间的合格基线"
             }
             HeartRateLoopPhase.RETURNING -> {
+                frozenAt?.let { paused ->
+                    totalDeadlineMs += nowMs - paused
+                    frozenAt = null
+                    lastMetricAt = nowMs
+                    qualityInvalidSince = null
+                    sourceInvalidSince = null
+                    recoveryAt = -1L
+                    if (baseline == null) {
+                        phase = HeartRateLoopPhase.BASELINE
+                        sessionAt = nowMs
+                        lastSampleAt = null
+                        lastBaselineGoodAt = null
+                        deadlineMs = 0L
+                        detail = "基础刺激 A 已恢复，继续采集基线"
+                        return
+                    }
+                }
                 phase = HeartRateLoopPhase.COOLDOWN
                 deadlineMs = nowMs + config.cooldownSeconds * 1000L
                 detail = "基础刺激 A 已恢复，进入冷却"
@@ -177,6 +230,7 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
     }
 
     private fun invalid(issue: String) {
+        if (!simulationD && config.windowVoting) votes.clear()
         aboveSince = null; sustainedSeconds = 0; recoveredSince = null
         if (phase == HeartRateLoopPhase.BASELINE) {
             lastBaselineGoodAt = null
@@ -187,37 +241,83 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
 
     fun sample(sample: TriggerEcgSample, nowMs: Long): List<HeartRateLoopAction> {
         if (totalExpired(nowMs)) return stop(nowMs, "总运行时长到达")
+        if (phase in setOf(HeartRateLoopPhase.STOPPING,HeartRateLoopPhase.STOPPED,HeartRateLoopPhase.ERROR)) return emptyList()
         if (sample.sequence <= lastSequence) return emptyList()
+        val skippedFrame = lastSequence >= 0 && sample.sequence != lastSequence + 1
         lastSequence = sample.sequence
         if (sample.receivedAtMs > nowMs || nowMs - sample.receivedAtMs > 1500) {
+            if (resuming) return fault("恢复期间分析结果过期",nowMs)
+            recoveryAt = -1L
             invalid("ECG 结果已过期，暂停判断"); return emptyList()
         }
         val previousAt = lastSampleAt
         if (previousAt != null && sample.receivedAtMs <= previousAt) return emptyList()
-        if (previousAt != null && sample.receivedAtMs - previousAt > 1500) invalid("ECG 更新中断，重新累计")
+        // BLE batching can delay a consecutive one-second analysis frame.
+        // Use the analyzer sequence for dropped frames, not arrival jitter alone.
+        if (previousAt != null) {
+            val elapsed = sample.receivedAtMs - previousAt
+            val gap = if (sample.individualQualityAvailable) skippedFrame || elapsed > 3000L
+                else elapsed > config.metricIntervalSeconds * 1000L + 500L
+            if (gap) {
+                if (resuming) return fault("恢复期间分析帧中断",nowMs)
+                recoveryAt = -1L
+                invalid("ECG 更新中断，重新累计")
+            }
+        }
         lastSampleAt = sample.receivedAtMs
         val hr = config.metric.value(sample)
         val metricAt = config.metric.updatedAt(sample)
-        // Only the selected formal metric can invalidate its vote history.
-        // A held, still-fresh result remains a no-op below.
-        val rejected = if (simulationD) sample.qualityIssue else
-            sample.sourceQualityIssue ?: sample.qualityIssue ?: when (config.metric) {
-                FeedbackMetric.RMSSD -> sample.rmssdStatus
-                FeedbackMetric.NUHF, FeedbackMetric.LF_HF ->
-                    if (hr == null && metricAt > 0) "${config.metric.label} 频域窗口未通过质控，正在复核" else null
-                else -> null
-            }
-        if (rejected != null || hr == null || !hr.isFinite() || (config.metric != FeedbackMetric.HEART_RATE && metricAt <= 0) || nowMs - metricAt !in 0..(config.metricIntervalSeconds * 2000L + 1500)) {
-            if (!simulationD && config.windowVoting) votes.clear()
-            invalid(rejected ?: "等待有效${config.metric.label}（约${config.metricWindowSeconds}秒窗口）")
-            if (qualityInvalidSince == null) qualityInvalidSince = nowMs
-            val outputPhase = phase in setOf(HeartRateLoopPhase.STARTING, HeartRateLoopPhase.STIMULATING,
-                HeartRateLoopPhase.RETURNING, HeartRateLoopPhase.COOLDOWN, HeartRateLoopPhase.RECOVERY)
-            return if (outputPhase && nowMs - qualityInvalidSince!! >= config.qualityGraceSeconds * 1000L)
-                fault("ECG 持续质控失败 ${config.qualityGraceSeconds} 秒 · ${config.metric.label} · $detail", nowMs) else emptyList()
+        val rejected = if (simulationD) sample.qualityIssue else config.metric.controlIssue(sample)
+        val sourceFault = !simulationD && sample.sourceQualityIssue != null
+        if (!sourceFault) sourceInvalidSince = null
+        else if (sourceInvalidSince == null) sourceInvalidSince = nowMs
+        val cause = when {
+            rejected != null -> rejected
+            baseline == null && sample.postArtifactSamples < config.metricWindowSeconds*200 ->
+                "基线重建 ${sample.postArtifactSamples/200}/${config.metricWindowSeconds}秒"
+            hr == null || !hr.isFinite() || (config.metric != FeedbackMetric.HEART_RATE && metricAt <= 0) ->
+                "等待有效${config.metric.label}（约${config.metricWindowSeconds}秒窗口）"
+            metricAt > nowMs -> "指标时间戳超前"
+            nowMs - metricAt > config.metricIntervalSeconds * 2000L + 1500 ->
+                "${config.metric.label}结果已过期（${nowMs-metricAt}ms）"
+            !simulationD && qualityInvalidSince != null && metricAt <= maxOf(lastMetricAt, rejectedThrough) ->
+                "等待新的${config.metric.label}结果"
+            else -> null
         }
+        if (phase == HeartRateLoopPhase.QUALITY_PAUSED || resuming) {
+            if (cause != null) {
+                recoveryAt = -1L
+                rejectedThrough = maxOf(rejectedThrough, sample.receivedAtMs)
+                if (resuming && rejected != null)
+                    return requestQualityStop("恢复期间反馈失效 · $cause", nowMs)
+                if (resuming) return fault("恢复期间反馈失效 · $cause",nowMs)
+                detail = cause
+            } else if (metricAt > rejectedThrough && metricAt > lastMetricAt) {
+                recoveryFrame = sample.receivedAtMs
+                recoveryAt = metricAt
+                if (!resuming) detail = "${config.metric.label}已恢复，请手动确认继续"
+            } else if (!resuming) detail = "等待停机后的新${config.metric.label}结果"
+            return emptyList()
+        }
+        if (cause != null) {
+            if (rejected != null) rejectedThrough = maxOf(rejectedThrough, sample.receivedAtMs)
+            invalid(cause)
+            val baselineFault = config.continuousBase && !simulationD && phase == HeartRateLoopPhase.BASELINE &&
+                (sourceFault || nowMs-sessionAt >= config.metricWindowSeconds*1000L)
+            val outputPhase = baselineFault || (config.continuousBase && !simulationD && phase == HeartRateLoopPhase.ARMED) ||
+                phase == HeartRateLoopPhase.STARTING || phase == HeartRateLoopPhase.STIMULATING ||
+                phase == HeartRateLoopPhase.RETURNING || phase == HeartRateLoopPhase.COOLDOWN ||
+                phase == HeartRateLoopPhase.RECOVERY
+            if (!outputPhase) {
+                qualityInvalidSince = null
+                return emptyList()
+            }
+            if (qualityInvalidSince == null) qualityInvalidSince = nowMs
+            return checkQualityDeadline(nowMs)
+        }
+        if (metricAt <= lastMetricAt || (!simulationD && metricAt <= rejectedThrough)) return emptyList()
         qualityInvalidSince = null
-        if (metricAt <= lastMetricAt) return emptyList()
+        requireNotNull(hr)
         lastMetricAt = metricAt
         when (phase) {
             HeartRateLoopPhase.BASELINE -> {
@@ -298,14 +398,53 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
         return emptyList()
     }
 
+    fun feedbackCountdown(nowMs: Long): Long? {
+        val since = qualityInvalidSince ?: return null
+        return ((since + config.qualityGraceSeconds*1000L - nowMs).coerceAtLeast(0L)+999)/1000
+    }
+
+    private fun checkQualityDeadline(nowMs: Long): List<HeartRateLoopAction> {
+        val since = qualityInvalidSince ?: return emptyList()
+        val limit = config.qualityGraceSeconds * 1000L
+        if (nowMs - since < limit) return emptyList()
+        val reason = if (sourceInvalidSince?.let { nowMs-it >= limit } == true)
+            "ECG 持续质控失败" else "${config.metric.label}连续无可用反馈"
+        val message = "$reason ${config.qualityGraceSeconds} 秒 · $detail"
+        if (!config.continuousBase || simulationD) return fault(message,nowMs)
+        return requestQualityStop(message, nowMs)
+    }
+
+    private fun requestQualityStop(message: String, nowMs: Long): List<HeartRateLoopAction> {
+        pauseReason = message
+        pauseRequested = true
+        phase = HeartRateLoopPhase.STOPPING
+        deadlineMs = nowMs + 15000
+        detail = "$message，等待停机确认"
+        return listOf(HeartRateLoopAction.STOP)
+    }
+
     fun tick(nowMs: Long): List<HeartRateLoopAction> {
         if (phase in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED, HeartRateLoopPhase.ERROR)) return emptyList()
         if (phase == HeartRateLoopPhase.STOPPING) {
             if (nowMs >= deadlineMs) { phase = HeartRateLoopPhase.ERROR; detail = "未确认停止，设备状态未知，请检查设备" }
             return emptyList()
         }
+        if (phase == HeartRateLoopPhase.QUALITY_PAUSED) {
+            if (lastSampleAt?.let { nowMs-it > 1500 } != false) {
+                recoveryAt = -1L
+                rejectedThrough = maxOf(rejectedThrough, lastSampleAt ?: -1L)
+                detail = "等待腕表新分析帧"
+            } else if (recoveryAt >= 0 && !recoveryFresh(nowMs)) detail = "等待新的${config.metric.label}结果"
+            return emptyList()
+        }
+        if (resuming && !recoveryFresh(nowMs)) return fault("恢复期间分析结果过期",nowMs)
         if (totalExpired(nowMs)) return stop(nowMs, "总运行时长到达")
         if (phase == HeartRateLoopPhase.MANUAL) return emptyList()
+        if (!simulationD && config.continuousBase && qualityInvalidSince != null &&
+            lastSampleAt?.let { nowMs-it <= 3000L } == true) {
+            val actions = checkQualityDeadline(nowMs)
+            if (actions.isNotEmpty()) return actions
+        }
         if (phase in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING)) {
             return if (nowMs >= deadlineMs) fault("基础刺激 A 确认超时", nowMs) else emptyList()
         }
@@ -346,6 +485,22 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
     fun stopped(nowMs: Long) {
         if (phase != HeartRateLoopPhase.STOPPING) return
         stopConfirmed=true
+        if (pauseRequested && !stoppingSession && failure == null) {
+            pauseRequested = false
+            if ((frozenAt ?: nowMs) < totalDeadlineMs && nowMs < deadlineMs) {
+                if (frozenAt == null) frozenAt = nowMs
+                rejectedThrough = nowMs
+                recoveryAt = -1L
+                qualityInvalidSince = null
+                sourceInvalidSince = null
+                deadlineMs = 0
+                phase = HeartRateLoopPhase.QUALITY_PAUSED
+                detail = "等待停机后的新${config.metric.label}结果"
+                return
+            }
+            stoppingSession = true
+            endReason = "疗程或停机确认期限已到"
+        }
         if (stoppingSession || failure != null) endedAtMs = nowMs
         phase = when { failure != null -> HeartRateLoopPhase.ERROR
             stoppingSession -> HeartRateLoopPhase.STOPPED
@@ -353,7 +508,7 @@ class HeartRateLoop private constructor(val config: HeartRateLoopConfig, private
         deadlineMs = if (phase == HeartRateLoopPhase.COOLDOWN) nowMs + config.cooldownSeconds * 1000L else 0
         detail = failure?.let { "$it，设备已确认停止" } ?: if (stoppingSession) "$endReason，设备已确认停止" else "设备已停止，进入冷却"
     }
-    private fun totalExpired(nowMs: Long) = totalDeadlineMs > 0 && nowMs >= totalDeadlineMs &&
+    private fun totalExpired(nowMs: Long) = frozenAt == null && totalDeadlineMs > 0 && nowMs >= totalDeadlineMs &&
         phase !in setOf(HeartRateLoopPhase.IDLE, HeartRateLoopPhase.STOPPED, HeartRateLoopPhase.ERROR, HeartRateLoopPhase.STOPPING)
 
     fun stop(nowMs: Long, reason: String = "手动结束"): List<HeartRateLoopAction> {

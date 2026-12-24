@@ -6,6 +6,32 @@ import org.junit.Test
 import kotlin.math.*
 
 class RrContextTest {
+    @Test fun balancedBiphasicBeatsKeepOneConsistentAnchorInEitherOrientation() {
+        // Invert the detector's two high-pass stages and low-pass stage to
+        // exercise alternating lobe strength at the actual localization step.
+        val hp = 1.0 / (1.0 + 2*PI*5/200)
+        val lp = 1.0 - exp(-2*PI*20/200)
+        var last = 0.0
+        var lastHigh = 0.0
+        var high = 0.0
+        var sample = 0.0
+        val data = DoubleArray(6000) { i ->
+            val x = (i%140 - 50).toDouble()
+            val sign = if (i/140%2 == 0) 1 else -1
+            val y = (1+sign*0.03)*exp(-x*x/4) - (1-sign*0.03)*exp(-(x-5)*(x-5)/4)
+            val high2 = (y-(1-lp)*last)/lp
+            val previous = high
+            high += high2/hp-lastHigh
+            sample += high/hp-previous
+            lastHigh = high2
+            last = y
+            sample
+        }
+        for (scale in listOf(1.0,-1.0)) {
+            val peaks = TriggerRPeakDetector.detectLocally(DoubleArray(data.size) { data[it]*scale })
+            assertEquals((190 until data.size step 140).toList(),peaks)
+        }
+    }
     @Test fun gradualRateChangeIsNotRejectedAgainstOneGlobalMinuteMedian() {
         var phase = 0.0
         val data = DoubleArray(75*200) { i ->

@@ -22,7 +22,12 @@ internal class ControlSpectrumWindow {
     // On release, wait for the first analyzer frame. Keep all post-release
     // samples and only the verified suffix of the preceding hold.
     fun acceptControl(samples: DoubleArray, issue: String?, recoveryOnly: Boolean,
-                      analyzerFrame: Boolean, verifiedTailSamples: Int): List<Batch> {
+                      analyzerFrame: Boolean, verifiedTailSamples: Int, artifact: Boolean = false): List<Batch> {
+        // An amplitude fault invalidates the overlapping spectral history, not future packets.
+        if (artifact) {
+            reset()
+            return emptyList()
+        }
         if (issue != null || samples.any { !it.isFinite() }) {
             val result = accept(samples, issue, recoveryOnly)
             staged = buffer.size

@@ -16,6 +16,7 @@ class RealWristbandReplayTest {
         val path = System.getenv("ECG_REPLAY_CSV")
         assumeTrue("Set ECG_REPLAY_CSV to a local wrist CSV", path != null && File(path).isFile)
         val notch = BiquadNotchFilter(sampleRateHz = 250)
+        val formalNotch = if (System.getenv("ECG_REPLAY_FORMAL") == "1") WristControlNotch() else null
         val resampler = StreamingEcgResampler(inputRateHz = 250, outputRateHz = 200)
         val analyzer = TriggerEcgAnalyzer()
         val integrity = WristEcgIntegrity()
@@ -46,16 +47,20 @@ class RealWristbandReplayTest {
             if (packet.size != 64) { packet.clear(); return }
             if (receivedAt < start) { packet.clear(); return }
             if (previousSequence != null && packetSequence != (previousSequence!! + 1) % 256) {
-                analyzer.reset(); notch.reset(); resampler.reset(); integrity.reset()
+                analyzer.reset(); notch.reset(); formalNotch?.reset(); resampler.reset(); integrity.reset()
                 preview.reset()
                 streak = 0
             }
-            val filtered = notch.process(packet.toDoubleArray())
+            val rawPacket = packet.toDoubleArray()
+            val filtered = formalNotch?.process(rawPacket) ?: notch.process(rawPacket)
             val samples = resampler.process(filtered)
             processed.addAll(samples.toList())
             val issue = integrity.accept(packet.toDoubleArray())
             if (threshold != null || start>0) preview.accept(filtered,samples,receivedAt,integrity.mainsOnly,issue,start>0)
-            analyzer.accept(samples, receivedAt, issue)?.let {
+            val frame = if (formalNotch != null)
+                analyzer.acceptControl(samples, receivedAt, issue, filtered, integrity.mainsRecoveryOnly)
+            else analyzer.accept(samples, receivedAt, issue)
+            frame?.let {
                 points += it
                 if (start > 0) {
                     val filteredFrame = requireNotNull(preview.comparison)

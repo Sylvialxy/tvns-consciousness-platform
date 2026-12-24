@@ -202,7 +202,15 @@ class HeartRateLoopFragment : Fragment() {
             else showSettingsDialog()
         }
         startReason = label("",12f)
-        startButton = button("开始闭环") { begin() }.apply { isEnabled=false }
+        startButton = button("开始闭环") {
+            val current = session
+            if (current != null && current.engine.phase == HeartRateLoopPhase.QUALITY_PAUSED) {
+                val status = activityController.status.value
+                if (status?.state == TherapyState.IDLE && status.intensity == 0 &&
+                    devices.device1Connected.value == true && devices.device2Connected.value == true &&
+                    (requireActivity() as MainActivity).isWristbandCollecting()) current.confirmContinue()
+            } else begin()
+        }.apply { isEnabled=false }
         stopButton = button("停止") { requestStop() }
         decreaseButton = button("−") { adjustLevel(-1) }.apply { contentDescription="降低一档，零档关闭输出但继续闭环" }
         increaseButton = button("＋") { adjustLevel(1) }.apply { contentDescription="提高一档" }
@@ -656,7 +664,7 @@ class HeartRateLoopFragment : Fragment() {
         val report=FeedbackMetric.values().joinToString("\n\n") { metric ->
             "${metric.label}\n${model.repository.metricQualitySummary(metric,now)}"
         }
-        showHelp("信号质量与等待原因", "${session?.engine?.detail ?: "等待有效数据"}\n\n$report\n\n原始心电每秒检查一次。工频回落后仍需累计 5 秒未再检出，期间暂停新触发。再次检出会重新计时。\n\n心率和 RMSSD 通过滤波复核后可在卡片和趋势图显示参考值。滤波参考值、补线和灰色历史值均不参与触发。")
+        showHelp("信号质量与等待原因", "${session?.engine?.detail ?: "等待有效数据"}\n\n$report\n\n原始心电每秒检查一次。工频检出时暂停新触发。回落后复核滤波残留和最近 5 个 R 峰，未通过时继续观察。频域指标需重新积累完整窗口。\n\n心率和 RMSSD 通过滤波复核后可在卡片和趋势图显示参考值。滤波参考值、补线和灰色历史值均不参与触发。")
     }
     private fun showHelp(title: String, message: String) {
         android.app.AlertDialog.Builder(requireContext()).setTitle(title).setMessage(message).setPositiveButton("知道了",null).show().also(::tintDialogButtons)
@@ -1062,6 +1070,9 @@ class HeartRateLoopFragment : Fragment() {
                             active.annotate("DEVICE_STATUS $value")
                             val phase = active.engine.phase
                             if (value == null) active.fault("刺激设备连接失效：${activityController.connectionIssue}")
+                            else if (phase == HeartRateLoopPhase.QUALITY_PAUSED &&
+                                (value.state != TherapyState.IDLE || value.intensity != 0))
+                                active.fault("暂停期间设备未保持待机零档")
                             else if (stablePhase(phase)) {
                                 val plan = intensityPlan ?: return@collect
                                 val logicalId = currentParameterId ?: return@collect
@@ -1140,6 +1151,8 @@ class HeartRateLoopFragment : Fragment() {
                 modeInfo.text = "直接切换；A模式 $baseId · $baseLevel 档；B模式 $triggerId · $level 档。基线使用A参数。"
                 val endpoint = object : HeartRateLoopEndpoint {
                     private fun observeBeforeSwitch(state: com.example.platform.sj01.Sj01Status) {
+                        if (session?.engine?.resuming == true)
+                            check(state.state == TherapyState.IDLE && state.intensity == 0) { "继续前设备未处于待机零档" }
                         if (state.state == TherapyState.RUNNING && currentParameterId != null) {
                             check(state.modeId == currentParameterId) { "设备当前模式与闭环记录不一致" }
                             val logicalId = currentParameterId!!
@@ -1151,11 +1164,17 @@ class HeartRateLoopFragment : Fragment() {
                         }
                     }
                     override suspend fun baseConfirmed() {
+                        val resumeEngine = session?.engine?.takeIf { it.resuming }
                         controller.switchLoopModeConfirmed(deviceLease, baseId, plan.level(baseId), ::observeBeforeSwitch,
+                            beforeOutput = {
+                                if (resumeEngine != null) check(resumeEngine.resuming &&
+                                    resumeEngine.recoveryFresh(SystemClock.elapsedRealtime())) { "恢复时反馈已过期" }
+                            },
                             trace = { session?.annotate(it) },
                             remainingSeconds = { session?.engine?.remainingSeconds(SystemClock.elapsedRealtime()) ?: config.totalSeconds.toLong() }) { plan.level(baseId) }
                         currentParameterId = baseId
-                        if (session?.engine?.phase == HeartRateLoopPhase.PREPARING) model.repository.clearData()
+                        if (session?.engine?.phase == HeartRateLoopPhase.PREPARING || (resumeEngine != null && resumeEngine.baseline == null))
+                            model.repository.clearData()
                     }
                     override suspend fun startConfirmed() {
                         controller.switchLoopModeConfirmed(deviceLease, triggerId, plan.level(triggerId), ::observeBeforeSwitch,
@@ -1219,10 +1238,10 @@ class HeartRateLoopFragment : Fragment() {
                         val delta=if(value!=null && ref!=null)value-ref else null
                         val pct=if(delta!=null && ref!=null && ref>0)delta/ref*100 else null
                         val metricAge=sample?.let { SystemClock.elapsedRealtime()-engine.config.metric.updatedAt(it) }
-                        val validMetric=sample!=null && value!=null && sample.qualityIssue==null &&
+                        val validMetric=sample!=null && value!=null && engine.config.metric.controlIssue(sample)==null &&
                             SystemClock.elapsedRealtime()-sample.receivedAtMs in 0..1500 &&
                             metricAge!=null && metricAge in 0..(engine.config.metricIntervalSeconds*2000L+1500)
-                        val details="event=$recordedEvent;metric=${engine.config.metric.label};value=$value;baseline=$ref;delta=$delta;change_percent=$pct;threshold=${engine.triggerThreshold};change_mode=${if(engine.config.percentageChange)"percent" else "absolute"};A_mode=$baseId;A_parameters=${baseMode.parameters};B_mode=$triggerId;B_parameters=${triggerMode.parameters};level=${currentParameterId?.let { plan.level(it) } ?: baseLevel};phase=${engine.phase};physical_output_verified=false;metric_valid=$validMetric;metric_age_ms=$metricAge;packet_elapsed_ms=${sample?.receivedAtMs};published_elapsed_ms=${sample?.publishedAtMs};consumer_elapsed_ms=${SystemClock.elapsedRealtime()};quality=${sample?.qualityIssue};heart_rate=${sample?.heartRate};rmssd=${sample?.rmssd};nuHF=${sample?.nuHf};LF_HF=${sample?.lfHf};source_quality=${sample?.sourceQualityIssue};display_quality_hr=${sample?.let { FeedbackMetric.HEART_RATE.displayIssue(it) }};display_quality_rmssd=${sample?.let { FeedbackMetric.RMSSD.displayIssue(it) }};display_quality_nuHF=${sample?.let { FeedbackMetric.NUHF.displayIssue(it) }};display_quality_LF_HF=${sample?.let { FeedbackMetric.LF_HF.displayIssue(it) }}"
+                        val details="event=$recordedEvent;formal_trigger_count=${engine.triggerCount};formal_ack_count=${engine.successfulTriggers};metric=${engine.config.metric.label};value=$value;baseline=$ref;delta=$delta;change_percent=$pct;threshold=${engine.triggerThreshold};change_mode=${if(engine.config.percentageChange)"percent" else "absolute"};A_mode=$baseId;A_parameters=${baseMode.parameters};B_mode=$triggerId;B_parameters=${triggerMode.parameters};level=${currentParameterId?.let { plan.level(it) } ?: baseLevel};phase=${engine.phase};physical_output_verified=false;metric_valid=$validMetric;metric_age_ms=$metricAge;packet_elapsed_ms=${sample?.receivedAtMs};published_elapsed_ms=${sample?.publishedAtMs};consumer_elapsed_ms=${SystemClock.elapsedRealtime()};quality=${sample?.qualityIssue};heart_rate=${sample?.heartRate};rmssd=${sample?.rmssd};nuHF=${sample?.nuHf};LF_HF=${sample?.lfHf};mains_recovered=${sample?.recoveredMains};source_quality=${sample?.sourceQualityIssue};display_quality_hr=${sample?.let { FeedbackMetric.HEART_RATE.displayIssue(it) }};display_quality_rmssd=${sample?.let { FeedbackMetric.RMSSD.displayIssue(it) }};display_quality_nuHF=${sample?.let { FeedbackMetric.NUHF.displayIssue(it) }};display_quality_LF_HF=${sample?.let { FeedbackMetric.LF_HF.displayIssue(it) }}"
                         val type=when {
                             event=="ECG_FEATURE" -> "METRIC_REALTIME"
                             event.startsWith("PHASE_CHANGE") && engine.phase==HeartRateLoopPhase.ARMED -> if(event.contains("BASELINE")) "METRIC_BASELINE" else "RECOVERY"
@@ -1238,14 +1257,16 @@ class HeartRateLoopFragment : Fragment() {
                             }
                             main.recordClosedLoopEvent("SIGNAL_QUALITY_SUMMARY","DISPLAY_ASSESSMENT",summary)
                         }
-                        if(event=="ECG_FEATURE" && validMetric && value!=null && engine.isBeyond(value,engine.config.riseBpm))
+                        if(event=="ECG_FEATURE" && engine.phase==HeartRateLoopPhase.ARMED && validMetric && value!=null && engine.isBeyond(value,engine.config.riseBpm))
                             main.recordClosedLoopEvent("OVER_THRESHOLD","OBSERVED",details)
                         val label = when (event) {
                             "TRIGGER_DECISION" -> "第${engine.triggerCount}次 · ${feedbackMetric.label} ${sample?.let { feedbackMetric.value(it) }?.let { String.format(Locale.US,"%.1f",it) } ?: "--"} · 触发请求"
                             "START_ACK" -> "第${engine.triggerCount}次 · " + if(ackLevel == 0) "B参数已更新·0档无输出" else "B参数已回读·目标${ackLevel}档(输出待验证)"
                             "BASE_A_ACK" -> if(engine.triggerCount > 0) "第${engine.triggerCount}次 · A参数已回读" else "A参数已回读"
                             "TOTAL_DURATION_REACHED" -> "总运行时长到达 · 请求停止"
-                            "STOP_ACK" -> LoopStopPresentation.message(engine)
+                            "QUALITY_RESUME_REQUEST" -> "已手动确认继续，恢复 A 模式"
+                            "STOP_ACK" -> if (engine.phase==HeartRateLoopPhase.QUALITY_PAUSED)
+                                "刺激已停止，实验暂停 · ${engine.pauseReason}" else LoopStopPresentation.message(engine)
                             else -> if(event.startsWith("FAULT")) event.replace("FAULT", "异常") else null
                         }
                         if(label != null) {
@@ -1342,6 +1363,9 @@ class HeartRateLoopFragment : Fragment() {
         val owned = lease ?: return
         val plan = intensityPlan ?: return
         val state = activityController.status.value ?: return
+        fun levelAllowed() = delta <= 0 ||
+            active.latestSample?.disturbanceWarning(active.engine.config.metricWindowSeconds) == null
+        if (!levelAllowed()) return
         if (active.closed || adjustingLevel || !stablePhase(active.engine.phase)) return
         val logicalId = currentParameterId ?: return
         if (state.modeId != logicalId || state.state != TherapyState.RUNNING) return
@@ -1356,7 +1380,7 @@ class HeartRateLoopFragment : Fragment() {
                 val applied = activityController.adjustLoopIntensityConfirmed(owned, logicalId, target,
                     canAdjust = {
                         session === active && lease === owned && !active.closed &&
-                            switchRevision == revision && stablePhase(active.engine.phase) &&
+                            switchRevision == revision && stablePhase(active.engine.phase) && levelAllowed() &&
                             currentParameterId == logicalId
                     }) { confirmLevel(plan, logicalId, target) }
                 if (applied) active.annotate("LEVEL_ACK parameter=$logicalId slot=$logicalId level=$target")
@@ -1374,7 +1398,7 @@ class HeartRateLoopFragment : Fragment() {
         triggerHistory.addLast("$time  ${change.message}")
         while(triggerHistory.size>8)triggerHistory.removeFirst()
         session?.annotate("LEVEL_PLAN A=${change.baseLevel} B=${change.triggerLevel} reduction=${change.reduction}")
-        context?.let { Toast.makeText(it,change.message,Toast.LENGTH_SHORT).show() }
+        // The inline level notice always shows the latest readback, without queued toasts.
     }
     private fun syncTrendCollection() {
         val generation=model.repository.liveDataGeneration
@@ -1400,7 +1424,10 @@ class HeartRateLoopFragment : Fragment() {
             HeartRateLoopPhase.STARTING -> plan?.triggerId
             else -> null
         }
-        val token=listOf(starting,active?.closed,engine?.phase,engine?.baseline,engine?.detail,
+        val paused=engine?.phase==HeartRateLoopPhase.QUALITY_PAUSED
+        val resumeReady=paused && engine?.canContinue(now)==true
+        val countdown=engine?.feedbackCountdown(now)
+        val token=listOf(countdown,resumeReady,starting,active?.closed,engine?.phase,engine?.baseline,engine?.detail,
             engine?.triggerCount,engine?.successfulTriggers,engine?.sustainedSeconds,engine?.baselineProgressSeconds,
             if(busy)engine?.remainingSeconds(now) else null,
             if(busy)engine?.let { ((it.deadlineMs-now).coerceAtLeast(0)+999)/1000 } else null,
@@ -1436,8 +1463,9 @@ class HeartRateLoopFragment : Fragment() {
         settingsButton.isEnabled=!busy && stimReady && idle
         settingsButton.text="A/B 参数"
         setupAccent(settingsButton,wristReady && stimReady && idle && (!configured || !levelsReady))
-        startButton.isEnabled = !busy && wristReady && stimReady && configured && levelsReady && idle
-        startButton.text=if(starting) "准备中…" else "开始闭环"
+        startButton.isEnabled = if (paused) resumeReady && wristReady && collecting && stimReady && idle && state?.intensity==0
+            else !busy && wristReady && stimReady && configured && levelsReady && idle
+        startButton.text=if(paused) "确认继续" else if(starting) "准备中…" else "开始闭环"
         stopButton.isEnabled=busy || devices.device2Connected.value==true || state!=null || engine?.phase==HeartRateLoopPhase.ERROR
         device.text="腕表：${if(collecting) "采集中" else if(wristReady) "已连接" else "未连接"}  ·  刺激器：${if(stimReady) state!!.state.label else "未连接"}"
         val instruction=when {
@@ -1451,15 +1479,22 @@ class HeartRateLoopFragment : Fragment() {
             !levelsReady -> "请在 A/B 参数中设置非零初始强度"
             else -> "准备就绪，点击开始后自动运行 A"
         }
+        val disturbance=active?.latestSample?.disturbanceWarning(feedbackMetric.warmupSeconds)
         val operationHint=when {
             busy && switchingId!=null -> "正在切换至 ${if(switchingId==plan?.baseId) "A" else "B"} 模式，等待设备状态确认"
             busy && engine?.phase==HeartRateLoopPhase.STOPPING -> "正在停止，等待设备确认；设备回读前不视为已停止"
+            busy && countdown!=null && !paused -> "${engine.detail} · 仍无有效反馈将在${countdown}秒后停刺激并保留实验"
+            busy && disturbance!=null && !paused -> "$disturbance · App 暂停加档"
             busy && notice!=null -> notice
             busy && state?.intensity==0 -> "当前0档无输出 · 闭环继续，可点击＋调高"
             busy -> null
             else -> instruction
         }
         startReason.text = when {
+            paused && (!stimReady || !idle || state?.intensity!=0) -> "等待刺激器待机零档确认"
+            paused && (!wristReady || !collecting) -> "等待腕表恢复采集"
+            paused && resumeReady -> "信号已恢复 · 确认后从 A 模式 ${plan?.level(plan.baseId)} 档继续"
+            paused -> "刺激已停止 · ${engine?.detail}"
             starting -> "准备中，请等待"
             busy -> "实验运行中，请先停止后重新开始"
             else -> instruction
@@ -1473,7 +1508,7 @@ class HeartRateLoopFragment : Fragment() {
             !adjustingLevel && state?.state == TherapyState.RUNNING && state.modeId == currentParameterId
         decreaseButton.isEnabled = adjustable && (state?.intensity ?: 0)>0
         decreaseButton.text="−"
-        increaseButton.isEnabled = adjustable && (state?.intensity ?: 0) < activityController.maximumLevel
+        increaseButton.isEnabled = adjustable && disturbance==null && (state?.intensity ?: 0) < activityController.maximumLevel
         intensityInfo.text=when {
             busy && switchingId!=null -> "模式切换中 · 暂停调档"
             adjustingLevel -> "调档中 · 实际 ${state?.intensity ?: "--"} 档"
@@ -1510,9 +1545,10 @@ class HeartRateLoopFragment : Fragment() {
         val windowSeconds=model.repository.liveWindowSeconds
         val warming=baselineProgress?.paused==true && windowSeconds < feedbackMetric.warmupSeconds
         val baselineReason=when {
+            disturbance!=null -> disturbance
             warming -> "正在建立计算窗口：${windowSeconds}/${feedbackMetric.warmupSeconds}秒；取得首个合格${feedbackMetric.label}窗口后直接建立基线，无需额外等待"
             sample==null || now-sample.receivedAtMs !in 0..1500 -> "等待腕表新数据，请检查连接与采集状态"
-            sample.qualityIssue!=null -> "数据质量暂未通过：${sample.qualityIssue}。请保持静止并检查电极接触"
+            feedbackMetric.controlIssue(sample)!=null -> "基线暂停 · ${feedbackMetric.controlIssue(sample)}"
             feedbackMetric==FeedbackMetric.RMSSD && sample.rmssdStatus!=null -> "${sample.rmssdStatus}；满足条件后自动继续累计"
             else -> "等待有效${feedbackMetric.label}计算结果，合格后自动继续累计"
         }
@@ -1520,6 +1556,7 @@ class HeartRateLoopFragment : Fragment() {
         baselineBar.visibility=baselineHint.visibility
         baselineProgress?.let {
             baselineHint.text="${if(warming) "准备基线窗口（无需额外累计）" else if(it.paused) "等待有效数据，基线暂停累计" else "基线采集中"} · 已完成 ${it.completedSeconds}/${it.totalSeconds} 秒 · 还需 ${it.remainingSeconds} 秒"
+            if (disturbance!=null) baselineHint.text="基线暂停 · $disturbance"
             baselineHint.setTextColor(android.graphics.Color.parseColor(if(it.paused) "#B45309" else "#2563EB"))
             baselineBar.max=it.totalSeconds;baselineBar.progress=it.completedSeconds
         }
@@ -1534,7 +1571,7 @@ class HeartRateLoopFragment : Fragment() {
                 currentParameterId, state?.modeId, state?.state == TherapyState.RUNNING) -> HeartRateTrendView.Stage.STIMULATING
             busy && engine?.phase == HeartRateLoopPhase.STARTING -> HeartRateTrendView.Stage.CONFIRMING
             busy && engine?.phase == HeartRateLoopPhase.ARMED && engine.sustainedSeconds > 0 &&
-                sample?.qualityIssue == null && sample?.receivedAtMs?.let { now-it in 0..1500 } == true &&
+                sample?.let(feedbackMetric::controlIssue) == null && sample?.receivedAtMs?.let { now-it in 0..1500 } == true &&
                 sample?.let { feedbackMetric.value(it) }?.let { engine.isBeyond(it, engine.config.riseBpm) } == true -> HeartRateTrendView.Stage.CONFIRMING
             else -> null
         }
@@ -1555,7 +1592,8 @@ class HeartRateLoopFragment : Fragment() {
         heartTrend.preparationLabel=if(baselineProgress!=null) {
             val total=if(engine?.config?.initialWindowBaseline==true && feedbackMetric!=FeedbackMetric.HEART_RATE)feedbackMetric.warmupSeconds else baselineProgress.totalSeconds
             val done=if(warming)windowSeconds else baselineProgress.completedSeconds
-            if(warming || !baselineProgress.paused) "准备基线 ${done.coerceAtMost(total)}/${total}s" else "等待有效数据"
+            if (disturbance!=null) disturbance
+            else if(warming || !baselineProgress.paused) "准备基线 ${done.coerceAtMost(total)}/${total}s" else "等待有效数据"
         } else ""
         heartTrend.statusColor = android.graphics.Color.parseColor(if(busy) display.accent else "#475569")
         heartTrend.invalidate()
@@ -1571,12 +1609,13 @@ class HeartRateLoopFragment : Fragment() {
             if(age <= 10) "${format(it.second)} ms（${age}秒前，当前无效）" else "--"
         } ?: "--"
         summary.text = when {
+            paused -> "实验暂停 · 剩余 ${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')} · 正式触发 ${engine.triggerCount}次"
             engine.phase == HeartRateLoopPhase.ERROR -> if(engine.stopConfirmed)"异常结束 · 设备已停止" else "异常结束 · 停止未确认"
-            active.closed -> "已结束 · 参数触发 ${engine.triggerCount}次"
+            active.closed -> "已结束 · 正式触发 ${engine.triggerCount}次"
             baselineProgress!=null -> "运行中 · 准备基线"
-            else -> "剩余 ${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')} · 参数触发 ${engine.triggerCount}次"
+            else -> "剩余 ${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')} · 正式触发 ${engine.triggerCount}次"
         }
-        logText.text = "基线 ${format(engine.baseline)} ${feedbackMetric.unit} · RMSSD $rmssd\n参数触发 ${engine.triggerCount} 次 / 参数已回读次数 ${engine.successfulTriggers} 次（参数更新，非实际输出次数）\n" +
+        logText.text = "基线 ${format(engine.baseline)} ${feedbackMetric.unit} · RMSSD $rmssd\n正式触发 ${engine.triggerCount} 次 / 参数已回读次数 ${engine.successfulTriggers} 次（参数更新，非实际输出次数）\n" +
             engine.detail + "\n" + (sample?.qualityIssue ?: "心率质控通过") + "\n" +
             (sample?.rmssdStatus ?: "RMSSD可用") + "\n" + recentEvents.joinToString("\n") +
             (lastFile?.let { "\n完整记录 ${it.name}" } ?: "")

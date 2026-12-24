@@ -461,7 +461,7 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
         switchLoopModeConfirmed(lease,lease.modeId,param.currentIntensity)
     }
     suspend fun switchLoopModeConfirmed(lease: LoopLease, modeId: Int, level: Int,
-        beforeSwitch: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, remainingSeconds: (() -> Long)? = null, latestLevel: () -> Int = { level }) {
+        beforeSwitch: (Sj01Status) -> Unit = {}, trace: (String) -> Unit = {}, remainingSeconds: (() -> Long)? = null, beforeOutput: () -> Unit = {}, latestLevel: () -> Int = { level }) {
         val expected = generation
         connectionTransaction {
             check(loopOwner === lease.token && lease.connectionEpoch == bluetoothClient.connectionGeneration && bluetoothClient.isReady) { "闭环连接已失效" }
@@ -517,8 +517,10 @@ class TvnsController(private val bluetoothClient: BluetoothClient, private val i
                 valid()
                 tracked("设置零档 0x11") { result(0x11, Sj01Protocol.intensity(0), 2) }
                 valid()
+                beforeOutput()
                 tracked("启动目标模式 0x12") { result(0x12, Sj01Protocol.control(true, modeId), 12) }
                 valid()
+                beforeOutput()
                 tracked("设置目标档位 $target 0x11") { result(0x11, Sj01Protocol.intensity(target), 2) }
                 valid()
                 var actual = tracked("最终状态回读 0x10") { readStatus() }

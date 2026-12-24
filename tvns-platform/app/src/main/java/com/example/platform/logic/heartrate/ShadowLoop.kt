@@ -51,7 +51,7 @@ internal class ShadowLoop(private val config: HeartRateLoopConfig, private val s
         val details = "simulation_only=true;scheme=D;elapsed_ms=${t-start};frame_ms=$t;metric=$metric;phase=${engine.phase};fault_ms=$faultAtMs;fault_reason=$faultReason;baseline=$baseline;threshold=${engine.triggerThreshold};fresh=$fresh;crossed=$crossed;votes=${engine.sustainedSeconds};trigger_count=$triggers;formal_issue=$rawReason;reason=$state;window=$progress;gap=$gap;gaps=$gaps;recovered=$recovered;$fields"
         val arrow = if (config.falling) "↓" else "↑"
         val status = faultReason?.let { "模拟已停止 · $it" } ?: engine.phase.label
-        return Report(event,details,"$arrow${metric.label}  $progress · $state · $status · $triggers 次",fresh,crossed,engine.phase)
+        return Report(event,details,"$arrow${metric.label}  $progress · $state · $status · 模拟触发 $triggers 次",fresh,crossed,engine.phase)
     }
 }
 

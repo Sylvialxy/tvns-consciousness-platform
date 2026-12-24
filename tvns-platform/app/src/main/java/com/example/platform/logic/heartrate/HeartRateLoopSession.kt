@@ -26,6 +26,7 @@ class HeartRateLoopSession(
     var closed = false
         private set
     private var loggingFailed = false
+    private var baseGeneration = 0L
     var manualOverride = false
         private set
 
@@ -71,6 +72,14 @@ class HeartRateLoopSession(
         dispatch(engine.fault(reason, now()))
         changed()
     }
+    fun confirmContinue() {
+        if (closed || manualOverride) return
+        val actions = engine.continueAfterQuality(now())
+        if (actions.isEmpty()) return
+        event("QUALITY_RESUME_REQUEST")
+        dispatch(actions)
+        changed()
+    }
     fun stop() {
         if (closed) return
         endpoint.cancelPendingStart()
@@ -89,18 +98,20 @@ class HeartRateLoopSession(
     private fun dispatch(actions: List<HeartRateLoopAction>) {
         for (action in actions) {
             if (action == HeartRateLoopAction.BASE) {
+                val generation = ++baseGeneration
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         event("BASE_A_REQUEST")
                         if (engine.phase !in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING)) return@launch
                         endpoint.baseConfirmed()
+                        if (generation != baseGeneration) return@launch
                         if (closed || engine.phase !in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING)) return@launch
                         val expired = engine.tick(now())
                         if (expired.isNotEmpty()) { dispatch(expired); return@launch }
                         engine.baseConfirmed(now())
                         event("BASE_A_ACK")
                     } catch (error: Exception) {
-                        if (engine.phase in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING))
+                        if (generation == baseGeneration && engine.phase in setOf(HeartRateLoopPhase.PREPARING, HeartRateLoopPhase.RETURNING))
                             fault("基础刺激 A 失败：${error.message}")
                     }
                     changed()
@@ -124,6 +135,7 @@ class HeartRateLoopSession(
                     changed()
                 }
             } else {
+                baseGeneration++
                 endpoint.cancelPendingStart()
                 if (engine.endReason == "总运行时长到达") event("TOTAL_DURATION_REACHED")
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -132,6 +144,8 @@ class HeartRateLoopSession(
                         endpoint.stopConfirmed()
                         engine.stopped(now())
                         event("STOP_ACK")
+                        if (engine.phase == HeartRateLoopPhase.QUALITY_PAUSED)
+                            event("QUALITY_PAUSE ${engine.pauseReason}")
                     } catch (error: Exception) {
                         engine.stopFailed(error.message ?: "设备没有返回停止确认")
                         event("STOP_UNCONFIRMED")

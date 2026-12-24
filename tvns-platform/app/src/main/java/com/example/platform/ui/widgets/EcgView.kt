@@ -176,7 +176,8 @@ class EcgView @JvmOverloads constructor(
 
         // 扩大快(α=0.15)、缩小慢(α=0.02)，避免Y轴抖动
         val adaptUp = 0.15
-        val adaptDown = 0.02
+        // Once the burst has scrolled away, do not keep flattening the recovered ECG.
+        val adaptDown = if (adaptiveYMax-adaptiveYMin > 5*dataSpan) 0.25 else 0.02
         if (targetMax > adaptiveYMax) {
             adaptiveYMax += (targetMax - adaptiveYMax) * adaptUp
         } else {
@@ -208,7 +209,7 @@ class EcgView @JvmOverloads constructor(
             mPath.lineTo(screenPoints[i * 2], screenPoints[i * 2 + 1])
         }
         canvas.drawPath(mPath, wavePaint)
-        canvas.drawText("显示 0.5–45Hz · ${windowSeconds}秒 · 跨度 %.2f mV".format(yMax - yMin),
+        canvas.drawText("显示 0.5–45Hz · ${windowSeconds}秒 · 纵轴范围 %.2f mV".format(yMax - yMin),
             8f * resources.displayMetrics.density, height - 8f * resources.displayMetrics.density, scalePaint)
     }
 
